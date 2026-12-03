@@ -341,12 +341,14 @@ public partial class BitSerializerMSBTests
     {
         [BitField(8)] public byte MessageType { get; set; }
 
+#pragma warning disable BITS023 // fixed-slot polymorphic layout is intentionally tested here
         [BitField(24)]
         [BitFieldRelated(nameof(MessageType))]
         [BitPoly(1, typeof(MessageTypeA))]
         [BitPoly(2, typeof(MessageTypeB))]
         [BitPoly(3, typeof(MessageTypeC))]
         public BaseMessage Message { get; set; } = null!;
+#pragma warning restore BITS023
     }
 
     [BitSerialize]

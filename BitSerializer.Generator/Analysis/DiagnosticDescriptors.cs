@@ -263,7 +263,7 @@ internal static class DiagnosticDescriptors
     public static readonly DiagnosticDescriptor FieldEndianAfterDynamicContent = new(
         "BITS033",
         "[BitField(Endian = ...)] cannot follow a dynamic-length member",
-        "Member '{0}' in '{1}' specifies Endian = {2}, but a preceding member ('{3}') has runtime-variable bit length (dynamic list, terminated string, type parameter, auto-length polymorphic, or dynamic [BitSerialize] base). The runtime bit offset of '{0}' can drift to a non-byte boundary depending on the previous content, in which case switching to BitHelperMSB/LSB would no longer represent a byte-order flip and could corrupt values. Place the Endian-overridden field before any dynamic-length member, or remove the Endian argument",
+        "Member '{0}' in '{1}' specifies Endian = {2}, but a preceding member ('{3}') has runtime-variable bit length (dynamic list, terminated string, type parameter, auto-length polymorphic, or dynamic [BitSerialize] base). The runtime bit offset of '{0}' can drift to a non-byte boundary depending on the previous content, in which case switching to BitHelperMSB/LSB would no longer represent a byte-order flip and could corrupt values. Place the Endian-overridden field before any dynamic-length member, or remove the Endian argument.",
         "BitSerializer",
         DiagnosticSeverity.Error,
         true);
@@ -271,7 +271,7 @@ internal static class DiagnosticDescriptors
     public static readonly DiagnosticDescriptor CrcWholeBufferDoesNotCoverCrcField = new(
         "BITS034",
         "[BitCrc(WholeBuffer = true)] SkipHead/SkipTail must cover the CRC field bytes",
-        "[BitCrc(WholeBuffer = true)] on '{0}' in '{1}' has SkipHeadBytes = {2}, SkipTailBytes = {3}, but the CRC field occupies bytes [{4}, {5}) in the static {6}-byte layout. The CRC slot must fall entirely inside either [0, SkipHeadBytes) or [totalBytes - SkipTailBytes, totalBytes) so the CRC computation does not read the field's own (uninitialized or stale) bytes. SkipTailBytes must be ≥ {7} for a tail-positioned CRC, or SkipHeadBytes ≥ {5} for a head-positioned CRC",
+        "[BitCrc(WholeBuffer = true)] on '{0}' in '{1}' has SkipHeadBytes = {2}, SkipTailBytes = {3}, but the CRC field occupies bytes [{4}, {5}) in the static {6}-byte layout. The CRC slot must fall entirely inside either [0, SkipHeadBytes) or [totalBytes - SkipTailBytes, totalBytes) so the CRC computation does not read the field's own (uninitialized or stale) bytes. SkipTailBytes must be ≥ {7} for a tail-positioned CRC, or SkipHeadBytes ≥ {5} for a head-positioned CRC.",
         "BitSerializer",
         DiagnosticSeverity.Error,
         true);
@@ -279,7 +279,7 @@ internal static class DiagnosticDescriptors
     public static readonly DiagnosticDescriptor CrcWholeBufferTrailingDynamicField = new(
         "BITS035",
         "[BitCrc(WholeBuffer = true)] CRC slot is not provably excluded at runtime",
-        "[BitCrc(WholeBuffer = true)] on '{0}' in '{1}' relies on a static SkipHead/SkipTail check, but member '{2}' has runtime-variable bit length (dynamic list, terminated string, type parameter, auto-length polymorphic, or fixed-count list of manual IBitSerializable elements without an explicit element bit width) and would shift the CRC slot off the protected side at runtime. To make a WholeBuffer layout sound, either (a) place all dynamic fields AFTER the CRC with SkipHeadBytes large enough to cover the CRC slot, or (b) place all dynamic fields BEFORE the CRC with SkipTailBytes large enough to cover the CRC slot and any trailing static fields. Mixed leading and trailing dynamic content around the CRC is not supported — switch to IncludeRange ([BitCrcInclude]) mode for those layouts",
+        "[BitCrc(WholeBuffer = true)] on '{0}' in '{1}' relies on a static SkipHead/SkipTail check, but member '{2}' has runtime-variable bit length (dynamic list, terminated string, type parameter, auto-length polymorphic, or fixed-count list of manual IBitSerializable elements without an explicit element bit width) and would shift the CRC slot off the protected side at runtime. To make a WholeBuffer layout sound, either (a) place all dynamic fields AFTER the CRC with SkipHeadBytes large enough to cover the CRC slot, or (b) place all dynamic fields BEFORE the CRC with SkipTailBytes large enough to cover the CRC slot and any trailing static fields. Mixed leading and trailing dynamic content around the CRC is not supported — switch to IncludeRange ([BitCrcInclude]) mode for those layouts.",
         "BitSerializer",
         DiagnosticSeverity.Error,
         true);
@@ -287,7 +287,7 @@ internal static class DiagnosticDescriptors
     public static readonly DiagnosticDescriptor LengthPrefixStringNegativeMaxBytes = new(
         "BITS036",
         "[BitLengthPrefixString] MaxBytes must be non-negative",
-        "[BitLengthPrefixString] on '{0}' in '{1}' has MaxBytes = {2}; values < 0 are not allowed. Use 0 to mean unlimited (only the LengthBits capacity caps the byte count), or a positive value to cap encoded byte count",
+        "[BitLengthPrefixString] on '{0}' in '{1}' has MaxBytes = {2}; values < 0 are not allowed. Use 0 to mean unlimited (only the LengthBits capacity caps the byte count), or a positive value to cap encoded byte count.",
         "BitSerializer",
         DiagnosticSeverity.Error,
         true);
@@ -295,7 +295,7 @@ internal static class DiagnosticDescriptors
     public static readonly DiagnosticDescriptor FieldEndianOutOfRange = new(
         "BITS037",
         "[BitField(Endian = ...)] value is outside the BitEndian enum range",
-        "Member '{0}' in '{1}' specifies Endian = {2}, which is not a defined BitEndian value (0 = Inherit, 1 = Big, 2 = Little). C# allows casting arbitrary integers into enums (e.g. `(BitEndian)3`), but the source generator silently falls back to Inherit for unknown values, masking the typo at runtime. Use one of BitEndian.Inherit / BitEndian.Big / BitEndian.Little",
+        "Member '{0}' in '{1}' specifies Endian = {2}, which is not a defined BitEndian value (0 = Inherit, 1 = Big, 2 = Little). C# allows casting arbitrary integers into enums (e.g. `(BitEndian)3`), but the source generator silently falls back to Inherit for unknown values, masking the typo at runtime. Use one of BitEndian.Inherit / BitEndian.Big / BitEndian.Little.",
         "BitSerializer",
         DiagnosticSeverity.Error,
         true);
@@ -303,7 +303,7 @@ internal static class DiagnosticDescriptors
     public static readonly DiagnosticDescriptor LengthPrefixStringNotByteAligned = new(
         "BITS038",
         "[BitLengthPrefixString] field must start on a byte boundary",
-        "[BitLengthPrefixString] on '{0}' in '{1}' has BitStartIndex = {2}, which is not a multiple of 8. A length-prefix string is fundamentally a byte stream (length prefix + raw encoded bytes), so writing it across a sub-byte boundary would corrupt wire compatibility with any reader that parses byte-aligned prefix + payload. Reorder fields so this attribute lands on a byte boundary, or pad preceding sub-byte fields",
+        "[BitLengthPrefixString] on '{0}' in '{1}' has BitStartIndex = {2}, which is not a multiple of 8. A length-prefix string is fundamentally a byte stream (length prefix + raw encoded bytes), so writing it across a sub-byte boundary would corrupt wire compatibility with any reader that parses byte-aligned prefix + payload. Reorder fields so this attribute lands on a byte boundary, or pad preceding sub-byte fields.",
         "BitSerializer",
         DiagnosticSeverity.Error,
         true);
@@ -311,7 +311,7 @@ internal static class DiagnosticDescriptors
     public static readonly DiagnosticDescriptor LengthPrefixStringAfterDynamicContent = new(
         "BITS039",
         "[BitLengthPrefixString] cannot follow a member whose runtime size may not be byte-aligned",
-        "[BitLengthPrefixString] on '{0}' in '{1}' is preceded by '{2}' which has runtime-variable bit length and is not provably byte-aligned (e.g. dynamic list of sub-byte elements, type parameter, polymorphic with non-byte-aligned concrete types, or a dynamic [BitSerialize] base). The static BITS038 check assumes the field starts on a byte boundary, but at runtime '{2}' can shift the offset by a non-byte multiple, breaking wire compatibility. Move the length-prefix string before any non-byte-aligned dynamic content, or restructure the preceding member so its runtime bit count is always a multiple of 8",
+        "[BitLengthPrefixString] on '{0}' in '{1}' is preceded by '{2}' which has runtime-variable bit length and is not provably byte-aligned (e.g. dynamic list of sub-byte elements, type parameter, polymorphic with non-byte-aligned concrete types, or a dynamic [BitSerialize] base). The static BITS038 check assumes the field starts on a byte boundary, but at runtime '{2}' can shift the offset by a non-byte multiple, breaking wire compatibility. Move the length-prefix string before any non-byte-aligned dynamic content, or restructure the preceding member so its runtime bit count is always a multiple of 8.",
         "BitSerializer",
         DiagnosticSeverity.Error,
         true);
@@ -319,7 +319,7 @@ internal static class DiagnosticDescriptors
     public static readonly DiagnosticDescriptor NestedEndianRequiresByteAlignedOffset = new(
         "BITS040",
         "Member containing [BitField(Endian = ...)] must be placed at a byte-aligned offset",
-        "Member '{0}' in '{1}' embeds the [BitSerialize] type '{2}' (as {3}), which transitively contains a [BitField(Endian = ...)] field. The static bit offset of this member is {4} (BitStartIndex % 8 == {5}){6}, so the inner type's helper would run at a non-byte-aligned absolute offset and corrupt values instead of just flipping byte order. Place this member at a byte-aligned offset (and, for lists, choose an element bit width that is a multiple of 8), or remove the Endian override on the inner field",
+        "Member '{0}' in '{1}' embeds the [BitSerialize] type '{2}' (as {3}), which transitively contains a [BitField(Endian = ...)] field. The static bit offset of this member is {4} (BitStartIndex % 8 == {5}){6}, so the inner type's helper would run at a non-byte-aligned absolute offset and corrupt values instead of just flipping byte order. Place this member at a byte-aligned offset (and, for lists, choose an element bit width that is a multiple of 8), or remove the Endian override on the inner field.",
         "BitSerializer",
         DiagnosticSeverity.Error,
         true);
@@ -327,7 +327,7 @@ internal static class DiagnosticDescriptors
     public static readonly DiagnosticDescriptor NestedEndianAfterDynamicContent = new(
         "BITS041",
         "Member containing [BitField(Endian = ...)] cannot follow a runtime-variable member",
-        "Member '{0}' in '{1}' embeds the [BitSerialize] type '{2}' (as {3}), which transitively contains a [BitField(Endian = ...)] field. A preceding member ('{4}') has runtime-variable bit length (dynamic list, terminated string, type parameter, auto-length polymorphic, or dynamic [BitSerialize] base), so the embedded type's bit offset can drift to a non-byte boundary at runtime and the inner endian helper swap would corrupt values. Place this member before any dynamic-length member, or remove the Endian override on the inner field",
+        "Member '{0}' in '{1}' embeds the [BitSerialize] type '{2}' (as {3}), which transitively contains a [BitField(Endian = ...)] field. A preceding member ('{4}') has runtime-variable bit length (dynamic list, terminated string, type parameter, auto-length polymorphic, or dynamic [BitSerialize] base), so the embedded type's bit offset can drift to a non-byte boundary at runtime and the inner endian helper swap would corrupt values. Place this member before any dynamic-length member, or remove the Endian override on the inner field.",
         "BitSerializer",
         DiagnosticSeverity.Error,
         true);
@@ -335,7 +335,7 @@ internal static class DiagnosticDescriptors
     public static readonly DiagnosticDescriptor FieldValueRequiresNumericScalar = new(
         "BITS042",
         "[BitFieldValue] requires a numeric / enum scalar field",
-        "Member '{0}' in '{1}' carries [BitFieldValue(...)] but is not a numeric / enum scalar (IsList = {2}, IsString = {3}, IsNested = {4}, IsPolymorphic = {5}, IsTypeParameter = {6}). Pinning a constant value only makes sense on a wire-level integer/enum slot. Move the attribute to a numeric / enum scalar field, or remove it",
+        "Member '{0}' in '{1}' carries [BitFieldValue(...)] but is not a numeric / enum scalar (IsList = {2}, IsString = {3}, IsNested = {4}, IsPolymorphic = {5}, IsTypeParameter = {6}). Pinning a constant value only makes sense on a wire-level integer/enum slot. Move the attribute to a numeric / enum scalar field, or remove it.",
         "BitSerializer",
         DiagnosticSeverity.Error,
         true);
@@ -343,7 +343,7 @@ internal static class DiagnosticDescriptors
     public static readonly DiagnosticDescriptor FieldValueOverflowsBitLength = new(
         "BITS043",
         "[BitFieldValue] constant does not fit in the field's bit length",
-        "Member '{0}' in '{1}' is declared with BitLength = {2}, but [BitFieldValue({3})] requires {4} bits to represent (range: {5}..{6}). Increase BitLength, pick a smaller constant, or remove the attribute",
+        "Member '{0}' in '{1}' is declared with BitLength = {2}, but [BitFieldValue({3})] requires {4} bits to represent (range: {5}..{6}). Increase BitLength, pick a smaller constant, or remove the attribute.",
         "BitSerializer",
         DiagnosticSeverity.Error,
         true);
@@ -351,7 +351,7 @@ internal static class DiagnosticDescriptors
     public static readonly DiagnosticDescriptor FieldValueConflictsWithOtherFeatures = new(
         "BITS044",
         "[BitFieldValue] cannot combine with [BitCrc] / [BitFieldRelated] / [BitFieldCount] / [BitPoly]",
-        "Member '{0}' in '{1}' carries [BitFieldValue] together with {2}. These features would each overwrite the wire bytes the constant is supposed to pin, producing silently wrong output. Remove either [BitFieldValue] or the conflicting attribute",
+        "Member '{0}' in '{1}' carries [BitFieldValue] together with {2}. These features would each overwrite the wire bytes the constant is supposed to pin, producing silently wrong output. Remove either [BitFieldValue] or the conflicting attribute.",
         "BitSerializer",
         DiagnosticSeverity.Error,
         true);
@@ -359,7 +359,7 @@ internal static class DiagnosticDescriptors
     public static readonly DiagnosticDescriptor FieldValueInvalidType = new(
         "BITS045",
         "[BitFieldValue] only accepts integer literals or enum members",
-        "Member '{0}' in '{1}' has [BitFieldValue({2})], but only integer literals (byte/sbyte/short/ushort/int/uint/long/ulong) and enum members are accepted as the pinned constant. Floats / strings / Type / arrays are not meaningful as wire-level integer values",
+        "Member '{0}' in '{1}' has [BitFieldValue({2})], but only integer literals (byte/sbyte/short/ushort/int/uint/long/ulong) and enum members are accepted as the pinned constant. Floats / strings / Type / arrays are not meaningful as wire-level integer values.",
         "BitSerializer",
         DiagnosticSeverity.Error,
         true);
@@ -367,7 +367,7 @@ internal static class DiagnosticDescriptors
     public static readonly DiagnosticDescriptor LengthFieldStringMustBeString = new(
         "BITS046",
         "[BitLengthFieldString] on non-string member",
-        "[BitLengthFieldString] can only be applied to string members, but '{0}' in '{1}' is not a string. To carry a separately-declared length for a non-string payload, use [BitFieldRelated(nameof(<lengthField>))] on a List/byte[] instead",
+        "[BitLengthFieldString] can only be applied to string members, but '{0}' in '{1}' is not a string. To carry a separately-declared length for a non-string payload, use [BitFieldRelated(nameof(<lengthField>))] on a List/byte[] instead.",
         "BitSerializer",
         DiagnosticSeverity.Error,
         true);
@@ -375,7 +375,7 @@ internal static class DiagnosticDescriptors
     public static readonly DiagnosticDescriptor LengthFieldStringMissingTarget = new(
         "BITS047",
         "[BitLengthFieldString] target field not found or not a valid length scalar",
-        "[BitLengthFieldString] on '{0}' in '{1}' references '{2}', which is not declared earlier in this type as a byte-aligned numeric scalar (allowed types: byte / sbyte / short / ushort / int / uint, bit width must be one of 8/16/32). Move the length field above the string field, and ensure its type is a byte-aligned integer",
+        "[BitLengthFieldString] on '{0}' in '{1}' references '{2}', which is not declared earlier in this type as a byte-aligned numeric scalar (allowed types: byte / sbyte / short / ushort / int / uint, bit width must be one of 8/16/32). Move the length field above the string field, and ensure its type is a byte-aligned integer.",
         "BitSerializer",
         DiagnosticSeverity.Error,
         true);
@@ -383,7 +383,7 @@ internal static class DiagnosticDescriptors
     public static readonly DiagnosticDescriptor LengthFieldStringNotByteAligned = new(
         "BITS048",
         "[BitLengthFieldString] field must start on a byte boundary",
-        "[BitLengthFieldString] on '{0}' in '{1}' has BitStartIndex = {2}, which is not a multiple of 8. A length-field string is a raw byte stream and must start on a byte boundary to keep wire compatibility with byte-oriented readers. Reorder fields, or pad preceding sub-byte fields",
+        "[BitLengthFieldString] on '{0}' in '{1}' has BitStartIndex = {2}, which is not a multiple of 8. A length-field string is a raw byte stream and must start on a byte boundary to keep wire compatibility with byte-oriented readers. Reorder fields, or pad preceding sub-byte fields.",
         "BitSerializer",
         DiagnosticSeverity.Error,
         true);
@@ -391,7 +391,7 @@ internal static class DiagnosticDescriptors
     public static readonly DiagnosticDescriptor LengthFieldStringAfterDynamicContent = new(
         "BITS049",
         "[BitLengthFieldString] cannot follow a member whose runtime size may not be byte-aligned",
-        "[BitLengthFieldString] on '{0}' in '{1}' is preceded by '{2}' which has runtime-variable bit length and is not provably byte-aligned. The static BITS048 check assumes the field starts on a byte boundary, but at runtime '{2}' can shift the offset by a non-byte multiple, breaking wire compatibility. Move the length-field string before any non-byte-aligned dynamic content",
+        "[BitLengthFieldString] on '{0}' in '{1}' is preceded by '{2}' which has runtime-variable bit length and is not provably byte-aligned. The static BITS048 check assumes the field starts on a byte boundary, but at runtime '{2}' can shift the offset by a non-byte multiple, breaking wire compatibility. Move the length-field string before any non-byte-aligned dynamic content.",
         "BitSerializer",
         DiagnosticSeverity.Error,
         true);
@@ -399,7 +399,7 @@ internal static class DiagnosticDescriptors
     public static readonly DiagnosticDescriptor LengthFieldStringNegativeMaxBytes = new(
         "BITS050",
         "[BitLengthFieldString] MaxBytes must be non-negative",
-        "[BitLengthFieldString] on '{0}' in '{1}' has MaxBytes = {2}; values < 0 are not allowed. Use 0 to mean unlimited (only the length field's bit width caps the byte count), or a positive value to cap encoded byte count",
+        "[BitLengthFieldString] on '{0}' in '{1}' has MaxBytes = {2}; values < 0 are not allowed. Use 0 to mean unlimited (only the length field's bit width caps the byte count), or a positive value to cap encoded byte count.",
         "BitSerializer",
         DiagnosticSeverity.Error,
         true);
@@ -407,7 +407,7 @@ internal static class DiagnosticDescriptors
     public static readonly DiagnosticDescriptor ByteLengthNestedNotByteAligned = new(
         "BITS051",
         "[BitFieldRelated(RelationKind=ByteLength)] nested type's static bit length must be a multiple of 8",
-        "Member '{0}' in '{1}' is a static-length nested [BitSerialize] type with BitLength = {2}, which is not a multiple of 8. RelationKind=ByteLength expresses the carrier as a byte count, so the nested type's serialized footprint must be a whole number of bytes. Add or remove fields so the type's TotalBitLength becomes byte-aligned, or use a dynamic-length nested type (whose runtime byte count the generator can compute via GetTotalBitLength)",
+        "Member '{0}' in '{1}' is a static-length nested [BitSerialize] type with BitLength = {2}, which is not a multiple of 8. RelationKind=ByteLength expresses the carrier as a byte count, so the nested type's serialized footprint must be a whole number of bytes. Add or remove fields so the type's TotalBitLength becomes byte-aligned, or use a dynamic-length nested type (whose runtime byte count the generator can compute via GetTotalBitLength).",
         "BitSerializer",
         DiagnosticSeverity.Error,
         true);
@@ -415,7 +415,7 @@ internal static class DiagnosticDescriptors
     public static readonly DiagnosticDescriptor ByteLengthNestedLengthFieldOrdering = new(
         "BITS052",
         "[BitFieldRelated(RelationKind=ByteLength)] on a nested type requires the length field to be declared earlier",
-        "Member '{0}' in '{1}' is a nested [BitSerialize] type using RelationKind=ByteLength, but the related length field '{2}' is not declared before it. The deserializer must know how many bytes to read for the nested payload before deserializing it, so the length field must appear earlier in declaration order. Move the length field above the nested carrier",
+        "Member '{0}' in '{1}' is a nested [BitSerialize] type using RelationKind=ByteLength, but the related length field '{2}' is not declared before it. The deserializer must know how many bytes to read for the nested payload before deserializing it, so the length field must appear earlier in declaration order. Move the length field above the nested carrier.",
         "BitSerializer",
         DiagnosticSeverity.Error,
         true);
@@ -423,7 +423,7 @@ internal static class DiagnosticDescriptors
     public static readonly DiagnosticDescriptor RelatedFieldDeclaredAfterDependent = new(
         "BITS053",
         "[BitFieldRelated] target field must be declared BEFORE the dependent field",
-        "Member '{0}' in '{1}' references '{2}' via [BitFieldRelated], but '{2}' is declared AFTER '{0}'. Deserialization reads fields in declaration order, so when '{0}' tries to read '{2}' as a count / discriminator / byte-budget the carrier is still at its default value (the list ends up wrong-sized, the poly switch picks the wrong case, etc.). Move the declaration of '{2}' above '{0}'",
+        "Member '{0}' in '{1}' references '{2}' via [BitFieldRelated], but '{2}' is declared AFTER '{0}'. Deserialization reads fields in declaration order, so when '{0}' tries to read '{2}' as a count / discriminator / byte-budget the carrier is still at its default value (the list ends up wrong-sized, the poly switch picks the wrong case, etc.). Move the declaration of '{2}' above '{0}'.",
         "BitSerializer",
         DiagnosticSeverity.Error,
         true);
@@ -431,7 +431,7 @@ internal static class DiagnosticDescriptors
     public static readonly DiagnosticDescriptor FieldValueOnReferencedCarrier = new(
         "BITS054",
         "[BitFieldValue] field cannot also be a count / length / discriminator carrier",
-        "Member '{0}' in '{1}' carries [BitFieldValue({2})] but is referenced by '{3}' as its {4}. At serialize time the auto-backfill (or runtime length computation) writes the *real* dependent size into '{0}', then the primitive write overwrites that with the pinned constant {2} — wire is left with {2} but the dependent payload is the real size, so deserialize reads the wrong budget / count / type-id and mis-parses or truncates. Remove [BitFieldValue] from '{0}', or drop the [BitFieldRelated]/[BitLengthFieldString] reference",
+        "Member '{0}' in '{1}' carries [BitFieldValue({2})] but is referenced by '{3}' as its {4}. At serialize time the auto-backfill (or runtime length computation) writes the *real* dependent size into '{0}', then the primitive write overwrites that with the pinned constant {2} — wire is left with {2} but the dependent payload is the real size, so deserialize reads the wrong budget / count / type-id and mis-parses or truncates. Remove [BitFieldValue] from '{0}', or drop the [BitFieldRelated]/[BitLengthFieldString] reference.",
         "BitSerializer",
         DiagnosticSeverity.Error,
         true);
@@ -439,7 +439,7 @@ internal static class DiagnosticDescriptors
     public static readonly DiagnosticDescriptor ByteLengthFixedSlotOnDynamicNested = new(
         "BITS055",
         "[BitFieldRelated(ByteLength)] on a fixed-slot dynamic nested carrier never round-trips",
-        "Member '{0}' in '{1}' is a {2} carrier using [BitFieldRelated(nameof({3}), RelationKind=ByteLength)], but it pins the nested type to a fixed {4}-bit slot via an explicit [BitField({4})]. Serialize back-fills '{3}' from the static slot size ({4}/8 = {5} bytes), then writes the nested object whose runtime size may be smaller or larger. The T4 nested deserializer validates `consumedBits == declaredBytes * 8` and will throw on round-trip whenever the runtime size differs. Remove the explicit [BitField({4})] so the back-fill uses GetTotalBitLength() instead, or replace the dynamic nested type with a fixed-size one",
+        "Member '{0}' in '{1}' is a {2} carrier using [BitFieldRelated(nameof({3}), RelationKind=ByteLength)], but it pins the nested type to a fixed {4}-bit slot via an explicit [BitField({4})]. Serialize back-fills '{3}' from the static slot size ({4}/8 = {5} bytes), then writes the nested object whose runtime size may be smaller or larger. The T4 nested deserializer validates `consumedBits == declaredBytes * 8` and will throw on round-trip whenever the runtime size differs. Remove the explicit [BitField({4})] so the back-fill uses GetTotalBitLength() instead, or replace the dynamic nested type with a fixed-size one.",
         "BitSerializer",
         DiagnosticSeverity.Error,
         true);
@@ -447,7 +447,7 @@ internal static class DiagnosticDescriptors
     public static readonly DiagnosticDescriptor TooManyRelatedAttributes = new(
         "BITS056",
         "Too many [BitFieldRelated] attributes on the same field",
-        "Member '{0}' in '{1}' carries {2} [BitFieldRelated] attributes; the analyzer accepts at most 2 (one Count + one ByteLength). The canonical multi-binding pattern is a polymorphic field with a discriminator (Count) and a byte-budget carrier (ByteLength); other combinations would require >2 carrier reads at runtime which is not implemented",
+        "Member '{0}' in '{1}' carries {2} [BitFieldRelated] attributes; the analyzer accepts at most 2 (one Count + one ByteLength). The canonical multi-binding pattern is a polymorphic field with a discriminator (Count) and a byte-budget carrier (ByteLength); other combinations would require >2 carrier reads at runtime which is not implemented.",
         "BitSerializer",
         DiagnosticSeverity.Error,
         true);
@@ -455,7 +455,7 @@ internal static class DiagnosticDescriptors
     public static readonly DiagnosticDescriptor MultipleRelatedRequirePolymorphic = new(
         "BITS057",
         "Multiple [BitFieldRelated] attributes only supported on polymorphic fields",
-        "Member '{0}' in '{1}' has 2 [BitFieldRelated] attributes but is not polymorphic (IsList = {2}, IsNested = {3}). Only [BitPoly]-decorated members can usefully bind both a discriminator and a byte-length carrier — list count + byte-length on the same field would be self-contradictory, and a non-polymorphic nested type already has its discriminator implicit in the type name",
+        "Member '{0}' in '{1}' has 2 [BitFieldRelated] attributes but is not polymorphic (IsList = {2}, IsNested = {3}). Only [BitPoly]-decorated members can usefully bind both a discriminator and a byte-length carrier — list count + byte-length on the same field would be self-contradictory, and a non-polymorphic nested type already has its discriminator implicit in the type name.",
         "BitSerializer",
         DiagnosticSeverity.Error,
         true);
@@ -463,7 +463,7 @@ internal static class DiagnosticDescriptors
     public static readonly DiagnosticDescriptor MultipleRelatedSameRelationKind = new(
         "BITS058",
         "Two [BitFieldRelated] attributes must use different RelationKinds",
-        "Member '{0}' in '{1}' has 2 [BitFieldRelated] attributes both using RelationKind={2}. A second binding only makes sense when it carries an *orthogonal* piece of information; two carriers of the same kind would conflict (which one to backfill from? which to verify against?). Set the second attribute's RelationKind to the complementary value (Count + ByteLength)",
+        "Member '{0}' in '{1}' has 2 [BitFieldRelated] attributes both using RelationKind={2}. A second binding only makes sense when it carries an *orthogonal* piece of information; two carriers of the same kind would conflict (which one to backfill from? which to verify against?). Set the second attribute's RelationKind to the complementary value (Count + ByteLength).",
         "BitSerializer",
         DiagnosticSeverity.Error,
         true);
@@ -471,7 +471,7 @@ internal static class DiagnosticDescriptors
     public static readonly DiagnosticDescriptor MultipleRelatedSameCarrier = new(
         "BITS059",
         "Two [BitFieldRelated] attributes cannot point to the same carrier field",
-        "Member '{0}' in '{1}' has 2 [BitFieldRelated] attributes both targeting '{2}'. The serializer back-fills the discriminator (Count) first and then the byte budget (ByteLength), so the second write overwrites the discriminator value the deserializer would read to pick the concrete polymorphic type; the wire ends up carrying byte-length instead of type-id and deserialize either dispatches the wrong type or throws 'No polymorphic type mapping found'. Use TWO separate carrier fields — one for the discriminator and a distinct one for the byte budget",
+        "Member '{0}' in '{1}' has 2 [BitFieldRelated] attributes both targeting '{2}'. The serializer back-fills the discriminator (Count) first and then the byte budget (ByteLength), so the second write overwrites the discriminator value the deserializer would read to pick the concrete polymorphic type; the wire ends up carrying byte-length instead of type-id and deserialize either dispatches the wrong type or throws 'No polymorphic type mapping found'. Use TWO separate carrier fields — one for the discriminator and a distinct one for the byte budget.",
         "BitSerializer",
         DiagnosticSeverity.Error,
         true);
@@ -479,7 +479,7 @@ internal static class DiagnosticDescriptors
     public static readonly DiagnosticDescriptor MultipleRelatedRequiresAutoLengthPolymorphic = new(
         "BITS060",
         "Multi-binding [BitFieldRelated] requires auto-length polymorphic (no explicit BitField bit length)",
-        "Member '{0}' in '{1}' has 2 [BitFieldRelated] attributes (Count + ByteLength) but also declares an explicit bit length [BitField({2})]. The secondary byte-length carrier was designed for *auto-length* polymorphic fields where the concrete poly type's runtime size determines the byte budget; a fixed-slot polymorphic field always writes exactly {2} bits regardless of the runtime type, so the byte carrier would always be a constant ({3} bytes) AND the deserializer's consumed-vs-declared verify is unreachable (the fixed-slot deserialize path doesn't track runtime bit consumption). Remove the explicit BitField bit length or drop the secondary [BitFieldRelated] binding",
+        "Member '{0}' in '{1}' has 2 [BitFieldRelated] attributes (Count + ByteLength) but also declares an explicit bit length [BitField({2})]. The secondary byte-length carrier was designed for *auto-length* polymorphic fields where the concrete poly type's runtime size determines the byte budget; a fixed-slot polymorphic field always writes exactly {2} bits regardless of the runtime type, so the byte carrier would always be a constant ({3} bytes) AND the deserializer's consumed-vs-declared verify is unreachable (the fixed-slot deserialize path doesn't track runtime bit consumption). Remove the explicit BitField bit length or drop the secondary [BitFieldRelated] binding.",
         "BitSerializer",
         DiagnosticSeverity.Error,
         true);
@@ -487,7 +487,7 @@ internal static class DiagnosticDescriptors
     public static readonly DiagnosticDescriptor RelatedFieldNotFound = new(
         "BITS061",
         "[BitFieldRelated] target field does not exist in the enclosing type",
-        "Member '{0}' in '{1}' references '{2}' via [BitFieldRelated] ({3}), but '{1}' does not declare a field named '{2}'. Typos like `nameof(Lenght)` would otherwise pass analysis and fail the generated code with CS1061 at compile time; reject up front with a BitSerializer diagnostic so the cause is obvious",
+        "Member '{0}' in '{1}' references '{2}' via [BitFieldRelated] ({3}), but '{1}' does not declare a field named '{2}'. Typos like `nameof(Lenght)` would otherwise pass analysis and fail the generated code with CS1061 at compile time; reject up front with a BitSerializer diagnostic so the cause is obvious.",
         "BitSerializer",
         DiagnosticSeverity.Error,
         true);
@@ -495,7 +495,7 @@ internal static class DiagnosticDescriptors
     public static readonly DiagnosticDescriptor UnknownRelationKind = new(
         "BITS062",
         "[BitFieldRelated] RelationKind value is not a known enum member",
-        "Member '{0}' in '{1}' has a [BitFieldRelated] attribute with RelationKind={2}, which is not a valid BitRelationKind value (0 = Count, 1 = ByteLength). Out-of-range values from an explicit enum cast would otherwise silently make the multi-binding sort drop the second attribute and turn it into a no-op",
+        "Member '{0}' in '{1}' has a [BitFieldRelated] attribute with RelationKind={2}, which is not a valid BitRelationKind value (0 = Count, 1 = ByteLength). Out-of-range values from an explicit enum cast would otherwise silently make the multi-binding sort drop the second attribute and turn it into a no-op.",
         "BitSerializer",
         DiagnosticSeverity.Error,
         true);

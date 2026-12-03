@@ -138,8 +138,10 @@ public partial class BitSerializerStringAndCustomTypeTests
         [BitField(8)]
         public byte Header { get; set; }
 
+#pragma warning disable BITS023 // fixed-slot manual IBitSerializable layout is intentional here
         [BitField(80)]
         public KiloMeter Distance { get; set; } = new();
+#pragma warning restore BITS023
 
         [BitField(8)]
         public byte Footer { get; set; }
@@ -197,8 +199,10 @@ public partial class BitSerializerStringAndCustomTypeTests
         [BitField(16)]
         public ushort Id { get; set; }
 
+#pragma warning disable BITS023 // fixed-slot manual IBitSerializable layout is intentional here
         [BitField(128)]
         public VersionSurrogate Version { get; set; } = new();
+#pragma warning restore BITS023
 
         [BitField(8)]
         public byte Flags { get; set; }
@@ -1036,8 +1040,10 @@ public partial class BitSerializerStringAndCustomTypeTests
         [BitField(8)]
         public byte Header { get; set; }
 
+#pragma warning disable BITS023 // fixed-slot manual IBitSerializable struct layout is intentional here
         [BitField(16)]
         public CompactInt16 Data { get; set; }
+#pragma warning restore BITS023
 
         [BitField(8)]
         public byte Footer { get; set; }

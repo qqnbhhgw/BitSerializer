@@ -243,8 +243,10 @@ public partial class BitSerializerHighPerformanceTests
     public partial class ZeroLengthNestedData
     {
         [BitField(8)] public byte Length { get; set; }
+#pragma warning disable BITS014 // intentionally null by default to test null byte-length nested serialization
         [BitField, BitFieldRelated(nameof(Length), RelationKind = BitRelationKind.ByteLength)]
         public HotNestedData? Value { get; set; }
+#pragma warning restore BITS014
     }
 
     public sealed class ManualByteLengthPayload : IBitSerializable

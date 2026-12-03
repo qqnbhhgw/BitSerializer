@@ -409,11 +409,13 @@ public partial class BitSerializerV011Tests
             set { }
         }
 
+#pragma warning disable BITS023 // fixed-slot polymorphic layout is intentional in this repro
         [BitField(16)]
         [BitFieldRelated(nameof(Kind))]
         [BitPoly(1, typeof(PolyDerivedA))]
         [BitPoly(2, typeof(PolyDerivedB))]
         public PolyDerivedBase Payload { get; set; } = new PolyDerivedA();
+#pragma warning restore BITS023
     }
 
     [Fact]
