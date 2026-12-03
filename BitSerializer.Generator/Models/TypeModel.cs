@@ -126,6 +126,15 @@ internal class TypeModel : IEquatable<TypeModel>
     /// </summary>
     public List<BitFieldModel> InheritedFields { get; set; } = new();
 
+    public bool HasSerializeContext { get; set; }
+    public bool HasBeforeSerialize { get; set; }
+    public bool HasAfterSerialize { get; set; }
+    public bool HasDeserializeContext { get; set; }
+    public bool HasBeforeDeserialize { get; set; }
+    public bool HasAfterDeserialize { get; set; }
+    public bool HasExplicitHook { get; set; }
+    public bool CanSkipClearOnSerialize { get; set; }
+
     public bool Equals(TypeModel? other)
     {
         if (other is null) return false;
@@ -135,6 +144,14 @@ internal class TypeModel : IEquatable<TypeModel>
             && HasBitSerializableBaseType == other.HasBitSerializableBaseType
             && BaseBitLength == other.BaseBitLength
             && BaseHasDynamicLength == other.BaseHasDynamicLength
+            && HasSerializeContext == other.HasSerializeContext
+            && HasBeforeSerialize == other.HasBeforeSerialize
+            && HasAfterSerialize == other.HasAfterSerialize
+            && HasDeserializeContext == other.HasDeserializeContext
+            && HasBeforeDeserialize == other.HasBeforeDeserialize
+            && HasAfterDeserialize == other.HasAfterDeserialize
+            && HasExplicitHook == other.HasExplicitHook
+            && CanSkipClearOnSerialize == other.CanSkipClearOnSerialize
             && Fields.Count == other.Fields.Count
             && Fields.SequenceEqual(other.Fields, BitFieldModelComparer.Instance)
             && CrcGroups.Count == other.CrcGroups.Count
@@ -175,6 +192,10 @@ internal class BitFieldModelComparer : IEqualityComparer<BitFieldModel>
             && x.IsList == y.IsList
             && x.IsNestedType == y.IsNestedType
             && x.ListElementIsReferenceType == y.ListElementIsReferenceType
+            && x.ListElementIsNumericOrEnum == y.ListElementIsNumericOrEnum
+            && x.ListElementIsEnum == y.ListElementIsEnum
+            && x.ListElementEnumUnderlyingTypeName == y.ListElementEnumUnderlyingTypeName
+            && x.NestedCanSkipClear == y.NestedCanSkipClear
             && x.IsTypeParameter == y.IsTypeParameter
             && x.IsPolymorphic == y.IsPolymorphic
             && x.FixedCount == y.FixedCount

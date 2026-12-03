@@ -9,131 +9,77 @@ public static class BitSerializerLSB
 {
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static int GetRequiredByteCount<T>(T obj) where T : IBitSerializable
-        => (obj.GetTotalBitLength() + 7) / 8;
+        => (obj.GetTotalBitLength() + 7) >> 3;
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static OperationStatus TrySerialize<T>(T obj, Span<byte> destination, out int bytesWritten)
         where T : IBitSerializable
-    {
-        int requiredBytes = GetRequiredByteCount(obj);
-        bytesWritten = 0;
-        if (destination.Length < requiredBytes)
-            return OperationStatus.DestinationTooSmall;
-
-        var target = destination[..requiredBytes];
-        target.Clear();
-        var ctx = obj.SerializeContext();
-        obj.BeforeSerialize(ctx, target);
-        int bitsWritten = obj.SerializeLSB(target, 0, ctx);
-        obj.AfterSerialize(ctx, target);
-        if (bitsWritten < 0 || bitsWritten > (long)target.Length * 8)
-            throw new InvalidOperationException($"Serializer returned {bitsWritten} bits for a {target.Length}-byte destination.");
-        bytesWritten = (bitsWritten + 7) / 8;
-        return OperationStatus.Done;
-    }
+        => obj.TrySerializeLSB(destination, out bytesWritten);
 
     /// <summary>
     /// Deserializes into an existing value. A non-success status may leave it partially updated.
     /// Use the allocating Deserialize API when transactional replacement is required.
     /// </summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static OperationStatus TryDeserialize<T>(ReadOnlySpan<byte> source, ref T value, out int bytesConsumed)
         where T : IBitSerializable
     {
-        bytesConsumed = 0;
-        var ctx = value.DeserializeContext();
-        value.BeforeDeserialize(ctx, source);
-        int bitsConsumed;
-        try
-        {
-            bitsConsumed = value.DeserializeLSBInto(source, 0, ctx, true);
-        }
-        catch (BitSerializationCapacityException)
-        {
-            return OperationStatus.DestinationTooSmall;
-        }
-        catch (BitSerializationNeedMoreDataException)
-        {
-            return OperationStatus.NeedMoreData;
-        }
-        catch (System.IO.InvalidDataException)
-        {
-            return OperationStatus.InvalidData;
-        }
-        if (bitsConsumed > source.Length * 8)
-            return OperationStatus.NeedMoreData;
-        value.AfterDeserialize(ctx, source);
-        bytesConsumed = (bitsConsumed + 7) / 8;
-        return OperationStatus.Done;
+        if (!typeof(T).IsValueType || default(T) is IBitSerializableGenerated)
+            return value.TryDeserializeLSB(source, out bytesConsumed);
+
+        return BitSerializerDefaults.TryDeserializeStructLSB(source, ref value, out bytesConsumed);
     }
 
     /// <summary>
     /// Deserializes into a reusable object graph. A non-success status may leave it partially updated.
     /// Use the allocating Deserialize API when transactional replacement is required.
     /// </summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static OperationStatus TryDeserializeInto<T>(ReadOnlySpan<byte> source, T destination, out int bytesConsumed)
         where T : class, IBitSerializable
     {
         ArgumentNullException.ThrowIfNull(destination);
-        return TryDeserialize(source, ref destination, out bytesConsumed);
+        return destination.TryDeserializeLSB(source, out bytesConsumed);
     }
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static T Deserialize<T>(ReadOnlySpan<byte> bytes) where T : IBitSerializable, new()
     {
-        var result = new T();
-        var ctx = result.DeserializeContext();
-        result.BeforeDeserialize(ctx, bytes);
-        try
+        if (!typeof(T).IsValueType || default(T) is IBitSerializableGenerated)
         {
-            result.DeserializeLSB(bytes, 0, ctx);
+            var result = new T();
+            result.DeserializeRootLSB(bytes);
+            return result;
         }
-        catch (BitSerializationNeedMoreDataException exception)
-        {
-            throw new System.IO.InvalidDataException(exception.Message, exception);
-        }
-        result.AfterDeserialize(ctx, bytes);
-        return result;
+
+        return BitSerializerDefaults.DeserializeStructLSB<T>(bytes);
     }
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static T Deserialize<T>(byte[] bytes) where T : IBitSerializable, new()
-    {
-        return Deserialize<T>((ReadOnlySpan<byte>)bytes);
-    }
+        => Deserialize<T>((ReadOnlySpan<byte>)bytes);
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static object Deserialize(ReadOnlySpan<byte> bytes, Type type)
-    {
-        return BitSerializerRegistry.DeserializeLSB(bytes, type);
-    }
+        => BitSerializerRegistry.DeserializeLSB(bytes, type);
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static object Deserialize(byte[] bytes, Type type)
-    {
-        return Deserialize((ReadOnlySpan<byte>)bytes, type);
-    }
+        => Deserialize((ReadOnlySpan<byte>)bytes, type);
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static byte[] Serialize<T>(T obj) where T : IBitSerializable
-    {
-        var bytes = new byte[GetRequiredByteCount(obj)];
-        TrySerialize(obj, bytes, out _);
-        return bytes;
-    }
+        => obj.SerializeArrayLSB();
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static void Serialize<T>(T obj, Span<byte> bytes) where T : IBitSerializable
-    {
-        int requiredBytes = GetRequiredByteCount(obj);
-        if (bytes.Length < requiredBytes)
-            throw new ArgumentException($"Destination requires at least {requiredBytes} bytes.", nameof(bytes));
-        bytes[..requiredBytes].Clear();
-        var ctx = obj.SerializeContext();
-        obj.BeforeSerialize(ctx, bytes);
-        obj.SerializeLSB(bytes, 0, ctx);
-        obj.AfterSerialize(ctx, bytes);
-    }
+        => obj.SerializeSpanLSB(bytes);
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static byte[] Serialize(object obj, Type type)
-    {
-        return BitSerializerRegistry.SerializeLSB(obj, type);
-    }
+        => BitSerializerRegistry.SerializeLSB(obj, type);
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static void Serialize(object obj, Type type, Span<byte> bytes)
-    {
-        BitSerializerRegistry.SerializeLSB(obj, type, bytes);
-    }
+        => BitSerializerRegistry.SerializeLSB(obj, type, bytes);
 }

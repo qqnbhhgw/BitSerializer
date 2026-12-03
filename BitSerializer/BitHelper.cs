@@ -9,70 +9,62 @@ public static class BitHelperLSB
     public static T ValueLength<T>(ReadOnlySpan<byte> bytes, int startIndex, int length)
     {
         var maxBits = Unsafe.SizeOf<T>() * 8;
-        if (length <= 0 || length > maxBits)
-            throw new ArgumentException($"length 必须在1-{maxBits}之间");
+        if ((uint)(length - 1) >= (uint)maxBits)
+            BitThrowHelper.ThrowArgumentException($"length 必须在1-{maxBits}之间");
 
-        return ValueRange<T>(bytes, startIndex, startIndex + length);
-    }
-
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static T ValueRange<T>(ReadOnlySpan<byte> bytes, int startIndex, int endIndex)
-    {
-        // 先提取为 ulong，然后转换为目标类型
-        var result = ExtractBitsToULongLSB(bytes, startIndex, endIndex);
-        return UnsafeConvertHelper.ConvertTo<T>(result);
+        return UnsafeConvertHelper.ConvertTo<T>(ExtractBitsToULongLSB(bytes, startIndex, length));
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static void SetValueLength<T>(Span<byte> bytes, int startIndex, int length, T value)
     {
         var maxBits = Unsafe.SizeOf<T>() * 8;
-        if (length <= 0 || length > maxBits)
-            throw new ArgumentException($"length 必须在1-{maxBits}之间");
+        if ((uint)(length - 1) >= (uint)maxBits)
+            BitThrowHelper.ThrowArgumentException($"length 必须在1-{maxBits}之间");
 
-        SetValueRange(bytes, startIndex, startIndex + length, value);
+        WriteBitsFromULongLSB(bytes, startIndex, length, UnsafeConvertHelper.ConvertFrom(value));
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static void SetValueRange<T>(Span<byte> bytes, int startIndex, int endIndex, T value)
+    private static ulong ExtractBitsToULongLSB(ReadOnlySpan<byte> bytes, int startIndex, int bitCount)
     {
-        // 转换值为 ulong
-        var ulongValue = UnsafeConvertHelper.ConvertFrom(value);
-
-        // 写入位到字节数组
-        WriteBitsFromULongLSB(bytes, startIndex, endIndex, ulongValue);
-    }
-
-    private static ulong ExtractBitsToULongLSB(ReadOnlySpan<byte> bytes, int startIndex, int endIndex)
-    {
-        int bitCount = endIndex - startIndex;
         int startByte = startIndex >> 3;
         int startBit = startIndex & 7;
+        int totalBits = startBit + bitCount;
 
-        if (startBit == 0)
+        if (totalBits <= 8 && (uint)startByte < (uint)bytes.Length)
         {
-            switch (bitCount)
-            {
-                case 8 when startByte < bytes.Length:
-                    return bytes[startByte];
-                case 16 when startByte + 2 <= bytes.Length:
-                    return BinaryPrimitives.ReadUInt16LittleEndian(bytes.Slice(startByte));
-                case 32 when startByte + 4 <= bytes.Length:
-                    return BinaryPrimitives.ReadUInt32LittleEndian(bytes.Slice(startByte));
-                case 64 when startByte + 8 <= bytes.Length:
-                    return BinaryPrimitives.ReadUInt64LittleEndian(bytes.Slice(startByte));
-            }
+            return (uint)((bytes[startByte] >> startBit) & ((1 << bitCount) - 1));
         }
 
-        // 快速路径：单次 8 字节读取 + 移位 + 掩码
-        if (startByte + 8 <= bytes.Length && startBit + bitCount <= 64)
+        if (totalBits <= 16 && (ulong)(uint)startByte + 2 <= (ulong)(uint)bytes.Length)
+        {
+            uint raw = BinaryPrimitives.ReadUInt16LittleEndian(bytes.Slice(startByte));
+            return (raw >> startBit) & ((1U << bitCount) - 1);
+        }
+
+        if (totalBits <= 32 && (ulong)(uint)startByte + 4 <= (ulong)(uint)bytes.Length)
+        {
+            uint raw = BinaryPrimitives.ReadUInt32LittleEndian(bytes.Slice(startByte));
+            uint mask = bitCount == 32 ? uint.MaxValue : (1U << bitCount) - 1;
+            return (raw >> startBit) & mask;
+        }
+
+        if (totalBits <= 64 && (ulong)(uint)startByte + 8 <= (ulong)(uint)bytes.Length)
         {
             ulong raw = BinaryPrimitives.ReadUInt64LittleEndian(bytes.Slice(startByte));
             ulong mask = bitCount == 64 ? ulong.MaxValue : (1UL << bitCount) - 1;
             return (raw >> startBit) & mask;
         }
 
-        // 通用路径：按字节掩码提取
+        return ExtractBitsToULongLSBSlow(bytes, startIndex, startIndex + bitCount);
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static ulong ExtractBitsToULongLSBSlow(ReadOnlySpan<byte> bytes, int startIndex, int endIndex)
+    {
+        int startByte = startIndex >> 3;
+        int startBit = startIndex & 7;
         ulong result = 0;
         int endByte = (endIndex - 1) >> 3;
         int resultShift = 0;
@@ -89,42 +81,75 @@ public static class BitHelperLSB
         return result;
     }
 
-    private static void WriteBitsFromULongLSB(Span<byte> bytes, int startIndex, int endIndex, ulong value)
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static void WriteBitsFromULongLSB(Span<byte> bytes, int startIndex, int bitCount, ulong value)
     {
-        int bitCount = endIndex - startIndex;
         int startByte = startIndex >> 3;
         int startBit = startIndex & 7;
+        int totalBits = startBit + bitCount;
 
-        if (startBit == 0)
+        if (totalBits <= 8 && (uint)startByte < (uint)bytes.Length)
         {
-            switch (bitCount)
+            if (bitCount == 8)
             {
-                case 8 when startByte < bytes.Length:
-                    bytes[startByte] = (byte)value;
-                    return;
-                case 16 when startByte + 2 <= bytes.Length:
-                    BinaryPrimitives.WriteUInt16LittleEndian(bytes.Slice(startByte), (ushort)value);
-                    return;
-                case 32 when startByte + 4 <= bytes.Length:
-                    BinaryPrimitives.WriteUInt32LittleEndian(bytes.Slice(startByte), (uint)value);
-                    return;
-                case 64 when startByte + 8 <= bytes.Length:
-                    BinaryPrimitives.WriteUInt64LittleEndian(bytes.Slice(startByte), value);
-                    return;
+                bytes[startByte] = (byte)value;
+                return;
             }
+            int mask = ((1 << bitCount) - 1) << startBit;
+            bytes[startByte] = (byte)((bytes[startByte] & ~mask) | (((int)value << startBit) & mask));
+            return;
         }
 
-        // 快速路径：单次 8 字节读-改-写
-        if (startByte + 8 <= bytes.Length && startBit + bitCount <= 64)
+        if (totalBits <= 16 && (ulong)(uint)startByte + 2 <= (ulong)(uint)bytes.Length)
         {
-            ulong mask = (bitCount == 64 ? ulong.MaxValue : (1UL << bitCount) - 1) << startBit;
+            if (bitCount == 16)
+            {
+                BinaryPrimitives.WriteUInt16LittleEndian(bytes.Slice(startByte), (ushort)value);
+                return;
+            }
+            uint mask = ((1U << bitCount) - 1) << startBit;
+            uint raw = BinaryPrimitives.ReadUInt16LittleEndian(bytes.Slice(startByte));
+            raw = (raw & ~mask) | (((uint)value << startBit) & mask);
+            BinaryPrimitives.WriteUInt16LittleEndian(bytes.Slice(startByte), (ushort)raw);
+            return;
+        }
+
+        if (totalBits <= 32 && (ulong)(uint)startByte + 4 <= (ulong)(uint)bytes.Length)
+        {
+            if (bitCount == 32)
+            {
+                BinaryPrimitives.WriteUInt32LittleEndian(bytes.Slice(startByte), (uint)value);
+                return;
+            }
+            uint mask = ((1U << bitCount) - 1) << startBit;
+            uint raw = BinaryPrimitives.ReadUInt32LittleEndian(bytes.Slice(startByte));
+            raw = (raw & ~mask) | (((uint)value << startBit) & mask);
+            BinaryPrimitives.WriteUInt32LittleEndian(bytes.Slice(startByte), raw);
+            return;
+        }
+
+        if (totalBits <= 64 && (ulong)(uint)startByte + 8 <= (ulong)(uint)bytes.Length)
+        {
+            if (bitCount == 64)
+            {
+                BinaryPrimitives.WriteUInt64LittleEndian(bytes.Slice(startByte), value);
+                return;
+            }
+            ulong mask = ((1UL << bitCount) - 1) << startBit;
             ulong raw = BinaryPrimitives.ReadUInt64LittleEndian(bytes.Slice(startByte));
             raw = (raw & ~mask) | ((value << startBit) & mask);
             BinaryPrimitives.WriteUInt64LittleEndian(bytes.Slice(startByte), raw);
             return;
         }
 
-        // 通用路径：按字节掩码写入
+        WriteBitsFromULongLSBSlow(bytes, startIndex, startIndex + bitCount, value);
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static void WriteBitsFromULongLSBSlow(Span<byte> bytes, int startIndex, int endIndex, ulong value)
+    {
+        int startByte = startIndex >> 3;
+        int startBit = startIndex & 7;
         int endByte = (endIndex - 1) >> 3;
         int valueShift = 0;
         for (int byteIdx = startByte; byteIdx <= endByte && byteIdx < bytes.Length; byteIdx++)
@@ -146,27 +171,20 @@ public class BitHelperMSB
     public static T ValueLength<T>(ReadOnlySpan<byte> bytes, int startIndex, int length)
     {
         var maxBits = Unsafe.SizeOf<T>() * 8;
-        if (length <= 0 || length > maxBits)
-            throw new ArgumentException($"length 必须在1-{maxBits}之间");
+        if ((uint)(length - 1) >= (uint)maxBits)
+            BitThrowHelper.ThrowArgumentException($"length 必须在1-{maxBits}之间");
 
-        return ValueRange<T>(bytes, startIndex, startIndex + length);
-    }
-
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static T ValueRange<T>(ReadOnlySpan<byte> bytes, int startIndex, int endIndex)
-    {
-        // 先提取为 ulong，然后转换为目标类型
-        return UnsafeConvertHelper.ConvertTo<T>(ExtractBitsToULongMSB(bytes, startIndex, endIndex));
+        return UnsafeConvertHelper.ConvertTo<T>(ExtractBitsToULongMSB(bytes, startIndex, length));
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static void SetValueLength<T>(Span<byte> bytes, int startIndex, int length, T value)
     {
         var maxBits = Unsafe.SizeOf<T>() * 8;
-        if (length <= 0 || length > maxBits)
-            throw new ArgumentException($"length 必须在1-{maxBits}之间");
+        if ((uint)(length - 1) >= (uint)maxBits)
+            BitThrowHelper.ThrowArgumentException($"length 必须在1-{maxBits}之间");
 
-        SetValueRange(bytes, startIndex, startIndex + length, value);
+        WriteBitsFromULongMSB(bytes, startIndex, length, UnsafeConvertHelper.ConvertFrom(value));
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -174,47 +192,57 @@ public class BitHelperMSB
     {
         var bitCount = endIndex - startIndex;
         var maxBits = Unsafe.SizeOf<T>() * 8;
-        if (bitCount <= 0 || bitCount > maxBits)
-            throw new ArgumentException($"位长度必须在1-{maxBits}之间");
+        if ((uint)(bitCount - 1) >= (uint)maxBits)
+            BitThrowHelper.ThrowArgumentException($"位长度必须在1-{maxBits}之间");
 
-        // 转换值为 ulong
-        var ulongValue = UnsafeConvertHelper.ConvertFrom(value);
-
-        // 写入位到字节数组
-        WriteBitsFromULongMSB(bytes, startIndex, endIndex, ulongValue);
+        WriteBitsFromULongMSB(bytes, startIndex, bitCount, UnsafeConvertHelper.ConvertFrom(value));
     }
 
-    private static ulong ExtractBitsToULongMSB(ReadOnlySpan<byte> bytes, int startIndex, int endIndex)
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static ulong ExtractBitsToULongMSB(ReadOnlySpan<byte> bytes, int startIndex, int bitCount)
     {
-        int bitCount = endIndex - startIndex;
         int startByte = startIndex >> 3;
         int startBit = startIndex & 7;
+        int totalBits = startBit + bitCount;
 
-        if (startBit == 0)
+        if (totalBits <= 8 && (uint)startByte < (uint)bytes.Length)
         {
-            switch (bitCount)
-            {
-                case 8 when startByte < bytes.Length:
-                    return bytes[startByte];
-                case 16 when startByte + 2 <= bytes.Length:
-                    return BinaryPrimitives.ReadUInt16BigEndian(bytes.Slice(startByte));
-                case 32 when startByte + 4 <= bytes.Length:
-                    return BinaryPrimitives.ReadUInt32BigEndian(bytes.Slice(startByte));
-                case 64 when startByte + 8 <= bytes.Length:
-                    return BinaryPrimitives.ReadUInt64BigEndian(bytes.Slice(startByte));
-            }
+            int shift = 8 - totalBits;
+            return (uint)((bytes[startByte] >> shift) & ((1 << bitCount) - 1));
         }
 
-        // 快速路径：单次 8 字节读取
-        if (startByte + 8 <= bytes.Length && startBit + bitCount <= 64)
+        if (totalBits <= 16 && (ulong)(uint)startByte + 2 <= (ulong)(uint)bytes.Length)
+        {
+            uint raw = BinaryPrimitives.ReadUInt16BigEndian(bytes.Slice(startByte));
+            int shift = 16 - totalBits;
+            return (raw >> shift) & ((1U << bitCount) - 1);
+        }
+
+        if (totalBits <= 32 && (ulong)(uint)startByte + 4 <= (ulong)(uint)bytes.Length)
+        {
+            uint raw = BinaryPrimitives.ReadUInt32BigEndian(bytes.Slice(startByte));
+            int shift = 32 - totalBits;
+            uint mask = bitCount == 32 ? uint.MaxValue : (1U << bitCount) - 1;
+            return (raw >> shift) & mask;
+        }
+
+        if (totalBits <= 64 && (ulong)(uint)startByte + 8 <= (ulong)(uint)bytes.Length)
         {
             ulong raw = BinaryPrimitives.ReadUInt64BigEndian(bytes.Slice(startByte));
-            int shift = 64 - startBit - bitCount;
+            int shift = 64 - totalBits;
             ulong mask = bitCount == 64 ? ulong.MaxValue : (1UL << bitCount) - 1;
             return (raw >> shift) & mask;
         }
 
-        // 通用路径：按字节掩码提取
+        return ExtractBitsToULongMSBSlow(bytes, startIndex, startIndex + bitCount);
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static ulong ExtractBitsToULongMSBSlow(ReadOnlySpan<byte> bytes, int startIndex, int endIndex)
+    {
+        int bitCount = endIndex - startIndex;
+        int startByte = startIndex >> 3;
+        int startBit = startIndex & 7;
         ulong result = 0;
         int endByte = (endIndex - 1) >> 3;
         int fieldPos = 0;
@@ -223,7 +251,6 @@ public class BitHelperMSB
             int lo = byteIdx == startByte ? startBit : 0;
             int hi = byteIdx == endByte ? (endIndex - 1) & 7 : 7;
             int bits = hi - lo + 1;
-            // MSB: 字节内 bit lo 对应 byte bit (7-lo)，提取 [7-hi..7-lo]
             ulong extracted = (ulong)((bytes[byteIdx] >> (7 - hi)) & ((1 << bits) - 1));
             int shift2 = bitCount - fieldPos - bits;
             result |= extracted << shift2;
@@ -233,43 +260,80 @@ public class BitHelperMSB
         return result;
     }
 
-    private static void WriteBitsFromULongMSB(Span<byte> bytes, int startIndex, int endIndex, ulong value)
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static void WriteBitsFromULongMSB(Span<byte> bytes, int startIndex, int bitCount, ulong value)
     {
-        int bitCount = endIndex - startIndex;
         int startByte = startIndex >> 3;
         int startBit = startIndex & 7;
+        int totalBits = startBit + bitCount;
 
-        if (startBit == 0)
+        if (totalBits <= 8 && (uint)startByte < (uint)bytes.Length)
         {
-            switch (bitCount)
+            if (bitCount == 8)
             {
-                case 8 when startByte < bytes.Length:
-                    bytes[startByte] = (byte)value;
-                    return;
-                case 16 when startByte + 2 <= bytes.Length:
-                    BinaryPrimitives.WriteUInt16BigEndian(bytes.Slice(startByte), (ushort)value);
-                    return;
-                case 32 when startByte + 4 <= bytes.Length:
-                    BinaryPrimitives.WriteUInt32BigEndian(bytes.Slice(startByte), (uint)value);
-                    return;
-                case 64 when startByte + 8 <= bytes.Length:
-                    BinaryPrimitives.WriteUInt64BigEndian(bytes.Slice(startByte), value);
-                    return;
+                bytes[startByte] = (byte)value;
+                return;
             }
+            int shift = 8 - totalBits;
+            int mask = ((1 << bitCount) - 1) << shift;
+            bytes[startByte] = (byte)((bytes[startByte] & ~mask) | (((int)value << shift) & mask));
+            return;
         }
 
-        // 快速路径：单次 8 字节读-改-写
-        if (startByte + 8 <= bytes.Length && startBit + bitCount <= 64)
+        if (totalBits <= 16 && (ulong)(uint)startByte + 2 <= (ulong)(uint)bytes.Length)
         {
-            int shift = 64 - startBit - bitCount;
-            ulong mask = (bitCount == 64 ? ulong.MaxValue : (1UL << bitCount) - 1) << shift;
+            if (bitCount == 16)
+            {
+                BinaryPrimitives.WriteUInt16BigEndian(bytes.Slice(startByte), (ushort)value);
+                return;
+            }
+            int shift = 16 - totalBits;
+            uint mask = ((1U << bitCount) - 1) << shift;
+            uint raw = BinaryPrimitives.ReadUInt16BigEndian(bytes.Slice(startByte));
+            raw = (raw & ~mask) | (((uint)value << shift) & mask);
+            BinaryPrimitives.WriteUInt16BigEndian(bytes.Slice(startByte), (ushort)raw);
+            return;
+        }
+
+        if (totalBits <= 32 && (ulong)(uint)startByte + 4 <= (ulong)(uint)bytes.Length)
+        {
+            if (bitCount == 32)
+            {
+                BinaryPrimitives.WriteUInt32BigEndian(bytes.Slice(startByte), (uint)value);
+                return;
+            }
+            int shift = 32 - totalBits;
+            uint mask = ((1U << bitCount) - 1) << shift;
+            uint raw = BinaryPrimitives.ReadUInt32BigEndian(bytes.Slice(startByte));
+            raw = (raw & ~mask) | (((uint)value << shift) & mask);
+            BinaryPrimitives.WriteUInt32BigEndian(bytes.Slice(startByte), raw);
+            return;
+        }
+
+        if (totalBits <= 64 && (ulong)(uint)startByte + 8 <= (ulong)(uint)bytes.Length)
+        {
+            if (bitCount == 64)
+            {
+                BinaryPrimitives.WriteUInt64BigEndian(bytes.Slice(startByte), value);
+                return;
+            }
+            int shift = 64 - totalBits;
+            ulong mask = ((1UL << bitCount) - 1) << shift;
             ulong raw = BinaryPrimitives.ReadUInt64BigEndian(bytes.Slice(startByte));
             raw = (raw & ~mask) | ((value << shift) & mask);
             BinaryPrimitives.WriteUInt64BigEndian(bytes.Slice(startByte), raw);
             return;
         }
 
-        // 通用路径：按字节掩码写入
+        WriteBitsFromULongMSBSlow(bytes, startIndex, startIndex + bitCount, value);
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static void WriteBitsFromULongMSBSlow(Span<byte> bytes, int startIndex, int endIndex, ulong value)
+    {
+        int bitCount = endIndex - startIndex;
+        int startByte = startIndex >> 3;
+        int startBit = startIndex & 7;
         int endByte = (endIndex - 1) >> 3;
         int fieldPos = 0;
         for (int byteIdx = startByte; byteIdx <= endByte && byteIdx < bytes.Length; byteIdx++)
@@ -277,10 +341,8 @@ public class BitHelperMSB
             int lo = byteIdx == startByte ? startBit : 0;
             int hi = byteIdx == endByte ? (endIndex - 1) & 7 : 7;
             int bits = hi - lo + 1;
-            // 从 value 中提取对应位（MSB 序）
             int valueShift = bitCount - fieldPos - bits;
             byte valueBits = (byte)((value >> valueShift) & ((1UL << bits) - 1));
-            // 写入字节的 [7-hi..7-lo] 位置
             int byteShift = 7 - hi;
             int mask = ((1 << bits) - 1) << byteShift;
             bytes[byteIdx] = (byte)((bytes[byteIdx] & ~mask) | (valueBits << byteShift));

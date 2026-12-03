@@ -948,6 +948,12 @@ internal static class TypeAnalyzer
                     int elementBits = explicitBitLength ?? GetDefaultBitLength(elementType!);
                     field.ListElementBitLength = elementBits;
                     field.ListElementIsNested = false;
+                    field.ListElementIsNumericOrEnum = true;
+                    if (elementType!.TypeKind == TypeKind.Enum)
+                    {
+                        field.ListElementIsEnum = true;
+                        field.ListElementEnumUnderlyingTypeName = GetSimpleTypeName(((INamedTypeSymbol)elementType).EnumUnderlyingType!);
+                    }
                     field.BitLength = explicitBitLength ?? 0;
                 }
                 else if (HasAttribute(elementType!, "BitSerializer.BitSerializeAttribute"))
@@ -960,6 +966,7 @@ internal static class TypeAnalyzer
                         field.ListElementHasDynamicLength = true;
                     if (HasOwnContextMethods(elementType!))
                         field.ListElementHasOwnContext = true;
+                    field.NestedCanSkipClear = CanTypeSkipClearRecursive(elementType!, new HashSet<string>());
                     // Endian-override propagation from actual element symbol (review round-12 P1):
                     // covers element types in referenced assemblies, not just ContainingAssembly.
                     if (HasEndianOverrideRecursive(elementType!, new HashSet<string>()))
@@ -1129,6 +1136,8 @@ internal static class TypeAnalyzer
                 }
                 if (HasOwnContextMethods(memberType))
                     field.NestedHasOwnContext = true;
+                field.NestedCanSkipClear = (!explicitBitLength.HasValue || (!nestedIsDynamic && explicitBitLength.Value == nestedBits))
+                                           && CanTypeSkipClearRecursive(memberType, new HashSet<string>());
                 // Endian-override propagation from actual nested symbol (review round-12 P1).
                 if (HasEndianOverrideRecursive(memberType, new HashSet<string>()))
                 {
@@ -2177,7 +2186,271 @@ internal static class TypeAnalyzer
             }
         }
 
+        PopulateHookFlags(symbol, model);
+        model.CanSkipClearOnSerialize = ComputeCanSkipClear(model);
+
         return new AnalyzeResult { Model = model, Warnings = warnings };
+    }
+
+    private static void PopulateHookFlags(INamedTypeSymbol symbol, TypeModel model)
+    {
+        INamedTypeSymbol? cur = symbol;
+        while (cur != null && cur.SpecialType != SpecialType.System_Object)
+        {
+            foreach (var member in cur.GetMembers())
+            {
+                if (member is not IMethodSymbol m || m.IsStatic) continue;
+                bool isExplicit = m.ExplicitInterfaceImplementations.Length > 0 || m.Name.IndexOf('.') >= 0;
+                string name = m.Name;
+                int dot = name.LastIndexOf('.');
+                if (dot >= 0) name = name.Substring(dot + 1);
+                int arity = m.Parameters.Length;
+                if (name == "SerializeContext" && arity == 0) { model.HasSerializeContext = true; if (isExplicit) model.HasExplicitHook = true; }
+                else if (name == "BeforeSerialize" && arity == 2) { model.HasBeforeSerialize = true; if (isExplicit) model.HasExplicitHook = true; }
+                else if (name == "AfterSerialize" && arity == 2) { model.HasAfterSerialize = true; if (isExplicit) model.HasExplicitHook = true; }
+                else if (name == "DeserializeContext" && arity == 0) { model.HasDeserializeContext = true; if (isExplicit) model.HasExplicitHook = true; }
+                else if (name == "BeforeDeserialize" && arity == 2) { model.HasBeforeDeserialize = true; if (isExplicit) model.HasExplicitHook = true; }
+                else if (name == "AfterDeserialize" && arity == 2) { model.HasAfterDeserialize = true; if (isExplicit) model.HasExplicitHook = true; }
+            }
+            cur = cur.BaseType;
+        }
+    }
+
+    private static bool ComputeCanSkipClear(TypeModel model)
+    {
+        if (model.HasBeforeSerialize || model.HasBitSerializableBaseType)
+            return false;
+        if (!model.HasDynamicLength && (model.TotalBitLength & 7) != 0)
+            return false;
+
+        var fields = model.Fields;
+        bool runtimeByteAligned = true;
+        int i = 0;
+        while (i < fields.Count)
+        {
+            var f = fields[i];
+            if (!runtimeByteAligned)
+                return false;
+
+            if (f.IsFixedString || f.IsTerminatedString || f.IsLengthPrefixString || f.IsLengthFieldString)
+            {
+                if ((f.BitStartIndex & 7) != 0) return false;
+                i++;
+                continue;
+            }
+            if (f.IsList)
+            {
+                if ((f.BitStartIndex & 7) != 0) return false;
+                if (f.ListElementIsManualBitSerializable || f.ListElementIsTypeParameter)
+                    return false;
+                if (f.ListElementIsNested)
+                {
+                    if (!f.NestedCanSkipClear) return false;
+                    if (f.ListElementHasDynamicLength)
+                    {
+                        runtimeByteAligned = false;
+                    }
+                    else if (f.ListElementBitLength <= 0 || (f.ListElementBitLength & 7) != 0)
+                    {
+                        return false;
+                    }
+                }
+                else
+                {
+                    if (f.ListElementBitLength != 8 && f.ListElementBitLength != 16
+                        && f.ListElementBitLength != 32 && f.ListElementBitLength != 64)
+                        return false;
+                }
+                i++;
+                continue;
+            }
+            if (f.IsPolymorphic || f.IsTypeParameter || f.IsManualBitSerializable)
+                return false;
+            if (f.IsNestedType)
+            {
+                if ((f.BitStartIndex & 7) != 0 || !f.NestedCanSkipClear) return false;
+                bool isDynamicNested = f.IsPotentiallyDynamic || (f.RelationKind == 1 && f.RelatedMemberName != null);
+                if (isDynamicNested)
+                {
+                    runtimeByteAligned = false;
+                }
+                else if (f.BitLength <= 0 || (f.BitLength & 7) != 0)
+                {
+                    return false;
+                }
+                i++;
+                continue;
+            }
+            if (f.IsNumericOrEnum)
+            {
+                if ((f.BitStartIndex & 7) == 0 && (f.BitLength == 8 || f.BitLength == 16 || f.BitLength == 32 || f.BitLength == 64))
+                {
+                    i++;
+                    continue;
+                }
+                if (TryMatchPackGroup(fields, i, model.CrcGroups, out int endIdx, out _))
+                {
+                    i = endIdx + 1;
+                    continue;
+                }
+                return false;
+            }
+            return false;
+        }
+        return true;
+    }
+
+    internal static bool TryMatchPackGroup(List<BitFieldModel> fields, int startIdx, List<CrcGroup> crcGroups, out int endIdx, out int packBits)
+    {
+        endIdx = startIdx;
+        packBits = 0;
+        var first = fields[startIdx];
+        if (!first.IsNumericOrEnum || first.IsCrcResult || first.Endian != 0)
+            return false;
+        if ((first.BitStartIndex & 7) != 0)
+            return false;
+
+        int sum = 0;
+        bool hasSubByte = false;
+        for (int j = startIdx; j < fields.Count; j++)
+        {
+            var f = fields[j];
+            if (!f.IsNumericOrEnum || f.IsCrcResult || f.Endian != 0)
+                return false;
+            // Don't cross a dynamic CRC start/end marker in the middle of a pack
+            if (j > startIdx)
+            {
+                foreach (var crc in crcGroups)
+                {
+                    if (crc.HasDynamicInclude && crc.FirstIncludeMemberName == f.MemberName)
+                        return false;
+                }
+            }
+            if (f.BitStartIndex != first.BitStartIndex + sum)
+                return false;
+            sum += f.BitLength;
+            if (f.BitLength != 8 && f.BitLength != 16 && f.BitLength != 32 && f.BitLength != 64)
+                hasSubByte = true;
+            if (sum > 64)
+                return false;
+            if (hasSubByte && (sum == 8 || sum == 16 || sum == 32 || sum == 64))
+            {
+                // Make sure no dynamic CRC ends inside earlier elements of the pack
+                for (int k = startIdx; k < j; k++)
+                {
+                    foreach (var crc in crcGroups)
+                    {
+                        if (crc.HasDynamicInclude && crc.LastIncludeMemberName == fields[k].MemberName)
+                            return false;
+                    }
+                }
+                endIdx = j;
+                packBits = sum;
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static bool CanTypeSkipClearRecursive(ITypeSymbol type, HashSet<string> visited)
+    {
+        if (type is not INamedTypeSymbol named) return false;
+        if (!HasAttribute(named, "BitSerializer.BitSerializeAttribute")) return false;
+        var key = named.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat);
+        if (!visited.Add(key)) return false;
+
+        // Check no [BitSerialize] base, no intermediate base fields, and no BeforeSerialize hook
+        var baseT = named.BaseType;
+        while (baseT != null && baseT.SpecialType != SpecialType.System_Object && baseT.SpecialType != SpecialType.System_ValueType)
+        {
+            if (HasAttribute(baseT, "BitSerializer.BitSerializeAttribute"))
+                return false;
+            if (GetSerializableMembers(baseT).Count > 0)
+                return false;
+            if (baseT.GetMembers().OfType<IMethodSymbol>().Any(m => !m.IsStatic && m.Parameters.Length == 2 && (m.Name == "BeforeSerialize" || m.Name.EndsWith(".BeforeSerialize"))))
+                return false;
+            baseT = baseT.BaseType;
+        }
+        if (named.GetMembers().OfType<IMethodSymbol>().Any(m => !m.IsStatic && m.Parameters.Length == 2 && (m.Name == "BeforeSerialize" || m.Name.EndsWith(".BeforeSerialize"))))
+            return false;
+
+        int bitOffset = 0;
+        var members = GetSerializableMembers(named);
+        int pendingSubBits = 0;
+        foreach (var member in members)
+        {
+            if (HasAttribute(member, "BitSerializer.BitIgnoreAttribute")) continue;
+            var memberType = GetMemberType(member);
+            if (memberType == null) continue;
+
+            var fixedStr = GetAttribute(member, "BitSerializer.BitFixedStringAttribute");
+            var termStr = GetAttribute(member, "BitSerializer.BitTerminatedStringAttribute");
+            var lpsStr = GetAttribute(member, "BitSerializer.BitLengthPrefixStringAttribute");
+            var lfsStr = GetAttribute(member, "BitSerializer.BitLengthFieldStringAttribute");
+            if (fixedStr != null || termStr != null || lpsStr != null || lfsStr != null)
+            {
+                if (pendingSubBits != 0 || (bitOffset & 7) != 0) return false;
+                if (fixedStr != null)
+                {
+                    int byteLen = (int)fixedStr.ConstructorArguments[0].Value!;
+                    foreach (var na in fixedStr.NamedArguments)
+                        if (na.Key == "ByteLength" && na.Value.Value is int nb) byteLen = nb;
+                    bitOffset += byteLen * 8;
+                }
+                continue;
+            }
+
+            var bitFieldAttr = GetAttribute(member, "BitSerializer.BitFieldAttribute");
+            if (bitFieldAttr == null) continue;
+            if (GetAttributes(member, "BitSerializer.BitPolyAttribute").Count > 0) return false;
+            int? explicitBits = GetBitLengthFromAttribute(bitFieldAttr);
+
+            if (IsListType(memberType, out var elemType, out _))
+            {
+                if (pendingSubBits != 0 || (bitOffset & 7) != 0) return false;
+                if (elemType == null) return false;
+                if (IsNumericOrEnum(elemType))
+                {
+                    int eb = explicitBits ?? GetDefaultBitLength(elemType);
+                    if (eb != 8 && eb != 16 && eb != 32 && eb != 64) return false;
+                }
+                else if (HasAttribute(elemType, "BitSerializer.BitSerializeAttribute"))
+                {
+                    if (!CanTypeSkipClearRecursive(elemType, visited)) return false;
+                }
+                else return false;
+                continue;
+            }
+
+            if (IsNumericOrEnum(memberType))
+            {
+                int bl = explicitBits ?? (memberType.TypeKind == TypeKind.Enum
+                    ? GetDefaultBitLength(((INamedTypeSymbol)memberType).EnumUnderlyingType!)
+                    : GetDefaultBitLength(memberType));
+                if (pendingSubBits == 0 && (bitOffset & 7) == 0 && (bl == 8 || bl == 16 || bl == 32 || bl == 64))
+                {
+                    bitOffset += bl;
+                    continue;
+                }
+                if (GetAttribute(member, "BitSerializer.BitCrcAttribute") != null) return false;
+                pendingSubBits += bl;
+                bitOffset += bl;
+                if (pendingSubBits > 64) return false;
+                if (pendingSubBits == 8 || pendingSubBits == 16 || pendingSubBits == 32 || pendingSubBits == 64)
+                    pendingSubBits = 0;
+                continue;
+            }
+
+            if (HasAttribute(memberType, "BitSerializer.BitSerializeAttribute"))
+            {
+                if (pendingSubBits != 0 || (bitOffset & 7) != 0) return false;
+                if (!CanTypeSkipClearRecursive(memberType, visited)) return false;
+                continue;
+            }
+
+            return false;
+        }
+        return pendingSubBits == 0 && (bitOffset & 7) == 0;
     }
 
     /// <summary>

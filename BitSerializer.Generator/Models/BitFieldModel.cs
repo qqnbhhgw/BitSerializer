@@ -33,6 +33,10 @@ internal class BitFieldModel
     public int ListElementBitLength { get; set; }
     public bool ListElementIsNested { get; set; }
     public bool ListElementIsReferenceType { get; set; }
+    public bool ListElementIsNumericOrEnum { get; set; }
+    public bool ListElementIsEnum { get; set; }
+    public string? ListElementEnumUnderlyingTypeName { get; set; }
+    public bool NestedCanSkipClear { get; set; }
     public int? FixedCount { get; set; }
     public string? RelatedMemberName { get; set; }
 
