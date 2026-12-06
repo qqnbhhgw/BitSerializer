@@ -204,9 +204,15 @@ public partial class BitSerializerV011Tests
         // 4 bytes 容不下 "北京"（6 bytes），应该回退到 "北"（3 bytes）而不是切到半个字符
         var src = new BoundedStationFrame { Name = "北京" };
         var bytes = BitSerializerMSB.Serialize(src);
+        bytes.Length.ShouldBe(5);
         var lengthRead = (ushort)((bytes[0] << 8) | bytes[1]);
         lengthRead.ShouldBe((ushort)3);
         src.NameLength.ShouldBe((ushort)3);
+        bytes.AsSpan(2, 3).ToArray().ShouldBe(System.Text.Encoding.UTF8.GetBytes("北"));
+
+        var dst = BitSerializerMSB.Deserialize<BoundedStationFrame>(bytes);
+        dst.NameLength.ShouldBe((ushort)3);
+        dst.Name.ShouldBe("北");
     }
 
     #endregion
@@ -483,14 +489,20 @@ public partial class BitSerializerV011Tests
     [Fact]
     public void FieldValue_CombinesWithCrcInclude_NoBITS044()
     {
-        // 关键：编译过即代表 BITS044 没误报。运行一次确保 wire 输出对。
+        // 关键：编译过即代表 BITS044 没误报。运行一次确保 wire 输出与 CRC 均正确。
         var src = new FixedHeaderCovedByCrc { Payload = 0x42 };
         var bytes = BitSerializerMSB.Serialize(src);
+        bytes.Length.ShouldBe(4);
         bytes[0].ShouldBe((byte)0x7E);
         bytes[1].ShouldBe((byte)0x42);
+        var expectedCrc = (ushort)global::BitSerializer.CrcAlgorithms.Crc16Arc.Compute(new byte[] { 0x7E, 0x42 }, 0);
+        src.Crc.ShouldBe(expectedCrc);
+        ((ushort)((bytes[2] << 8) | bytes[3])).ShouldBe(expectedCrc);
+
         var dst = BitSerializerMSB.Deserialize<FixedHeaderCovedByCrc>(bytes);
         dst.FrameStart.ShouldBe((byte)0x7E);
         dst.Payload.ShouldBe((byte)0x42);
+        dst.Crc.ShouldBe(expectedCrc);
     }
 
     /// <summary>

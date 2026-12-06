@@ -27,8 +27,8 @@ internal static class RegistryEmitter
         sb.AppendLine("    {");
         foreach (var model in validModels)
         {
-            // Skip open generic types - they can't be registered directly
-            if (model!.IsOpenGeneric) continue;
+            // Skip open generic and abstract types - they can't be instantiated or registered directly
+            if (model!.IsOpenGeneric || model.IsAbstract) continue;
             sb.AppendLine($"        global::BitSerializer.BitSerializerRegistry.Register<{model.FullyQualifiedName}>();");
         }
         sb.AppendLine("    }");

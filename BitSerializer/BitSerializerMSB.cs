@@ -14,7 +14,12 @@ public static class BitSerializerMSB
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static OperationStatus TrySerialize<T>(T obj, Span<byte> destination, out int bytesWritten)
         where T : IBitSerializable
-        => obj.TrySerializeMSB(destination, out bytesWritten);
+    {
+        if (BitSerializerDefaults.IsGeneratedOrReferenceType<T>())
+            return obj.TrySerializeMSB(destination, out bytesWritten);
+
+        return BitSerializerDefaults.TrySerializeStructMSB(ref obj, destination, out bytesWritten);
+    }
 
     /// <summary>
     /// Deserializes into an existing value. A non-success status may leave it partially updated.
@@ -24,7 +29,7 @@ public static class BitSerializerMSB
     public static OperationStatus TryDeserialize<T>(ReadOnlySpan<byte> source, ref T value, out int bytesConsumed)
         where T : IBitSerializable
     {
-        if (!typeof(T).IsValueType || default(T) is IBitSerializableGenerated)
+        if (BitSerializerDefaults.IsGeneratedOrReferenceType<T>())
             return value.TryDeserializeMSB(source, out bytesConsumed);
 
         return BitSerializerDefaults.TryDeserializeStructMSB(source, ref value, out bytesConsumed);
@@ -45,7 +50,7 @@ public static class BitSerializerMSB
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static T Deserialize<T>(ReadOnlySpan<byte> bytes) where T : IBitSerializable, new()
     {
-        if (!typeof(T).IsValueType || default(T) is IBitSerializableGenerated)
+        if (BitSerializerDefaults.IsGeneratedOrReferenceType<T>())
         {
             var result = new T();
             result.DeserializeRootMSB(bytes);
@@ -69,11 +74,24 @@ public static class BitSerializerMSB
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static byte[] Serialize<T>(T obj) where T : IBitSerializable
-        => obj.SerializeArrayMSB();
+    {
+        if (BitSerializerDefaults.IsGeneratedOrReferenceType<T>())
+            return obj.SerializeArrayMSB();
+
+        return BitSerializerDefaults.SerializeStructArrayMSB(ref obj);
+    }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static void Serialize<T>(T obj, Span<byte> bytes) where T : IBitSerializable
-        => obj.SerializeSpanMSB(bytes);
+    {
+        if (BitSerializerDefaults.IsGeneratedOrReferenceType<T>())
+        {
+            obj.SerializeSpanMSB(bytes);
+            return;
+        }
+
+        BitSerializerDefaults.SerializeStructSpanMSB(ref obj, bytes);
+    }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static byte[] Serialize(object obj, Type type)

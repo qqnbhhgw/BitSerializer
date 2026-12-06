@@ -81,13 +81,13 @@ public class BitSerializerGenerator : IIncrementalGenerator
         foreach (var container in model.ContainingTypes)
         {
             var containerKeyword = GetTypeKeyword(container.IsClass, container.IsRecord);
-            sb.AppendLine($"partial {containerKeyword} {container.Name}");
+            sb.AppendLine($"partial {containerKeyword} {container.Name}{container.TypeParameterList}");
             sb.AppendLine("{");
         }
 
         var typeKeyword = GetTypeKeyword(model.IsClass, model.IsRecord);
         var indent = new string(' ', nestingDepth * 4);
-        sb.AppendLine($"{indent}partial {typeKeyword} {model.TypeName} : global::BitSerializer.IBitSerializableGenerated");
+        sb.AppendLine($"{indent}partial {typeKeyword} {model.TypeName}{model.TypeParameterList} : global::BitSerializer.IBitSerializableGenerated");
         sb.AppendLine($"{indent}{{");
 
         // SerializeLSB / SerializeMSB (bit-offset entry + byte-aligned fast path)
@@ -202,22 +202,21 @@ public class BitSerializerGenerator : IIncrementalGenerator
 
         foreach (var field in model.Fields)
         {
-            if ((field.IsNestedType || field.IsTypeParameter)
+            if (field.IsTypeParameter)
+            {
+                // Type parameter: bit length unknown at compile time, use constrained generic dispatch (zero-boxing for structs)
+                dynamicParts.Add($"global::BitSerializer.BitSerializerDefaults.GetTotalBitLengthGeneric(this.{field.MemberName})");
+            }
+            else if (field.IsNestedType
                 && field.RelationKind == 1
                 && field.NestedIsReferenceType)
             {
                 bool isStaticNested = !field.IsPotentiallyDynamic
-                                      && !field.IsTypeParameter
                                       && field.BitLength > 0;
                 string nestedBits = isStaticNested
                     ? field.BitLength.ToString()
                     : $"((global::BitSerializer.IBitSerializable)this.{field.MemberName}).GetTotalBitLength()";
                 dynamicParts.Add($"(this.{field.MemberName} == null ? 0 : {nestedBits})");
-            }
-            else if (field.IsTypeParameter)
-            {
-                // Type parameter: bit length unknown at compile time, use interface dispatch
-                dynamicParts.Add($"((global::BitSerializer.IBitSerializable)this.{field.MemberName}).GetTotalBitLength()");
             }
             else if (field.IsList && field.ListElementIsManualBitSerializable)
             {
@@ -228,14 +227,17 @@ public class BitSerializerGenerator : IIncrementalGenerator
                 }
                 else
                 {
-                    // Manual IBitSerializable list elements: sum actual element bit lengths
+                    // Manual IBitSerializable / type-parameter list elements: sum actual element bit lengths
                     var sumVar = $"_sumBits_{field.MemberName}";
                     string countExpr = field.FixedCount.HasValue
                         ? field.FixedCount.Value.ToString()
                         : ListLengthExpr(field);
                     preStatements.Add($"        int {sumVar} = 0;");
                     preStatements.Add($"        for (int _i = 0; _i < {countExpr}; _i++)");
-                    preStatements.Add($"            {sumVar} += ((global::BitSerializer.IBitSerializable)this.{field.MemberName}[_i]).GetTotalBitLength();");
+                    if (field.ListElementIsTypeParameter)
+                        preStatements.Add($"            {sumVar} += global::BitSerializer.BitSerializerDefaults.GetTotalBitLengthGeneric(this.{field.MemberName}[_i]);");
+                    else
+                        preStatements.Add($"            {sumVar} += ((global::BitSerializer.IBitSerializable)this.{field.MemberName}[_i]).GetTotalBitLength();");
                     dynamicParts.Add(sumVar);
                 }
             }
@@ -292,7 +294,10 @@ public class BitSerializerGenerator : IIncrementalGenerator
             }
             else if (field.IsPotentiallyDynamic)
             {
-                dynamicParts.Add($"((global::BitSerializer.IBitSerializable)this.{field.MemberName}).GetTotalBitLength()");
+                if (!field.IsPolymorphic && !field.NestedIsReferenceType && !field.IsManualBitSerializable)
+                    dynamicParts.Add($"this.{field.MemberName}.GetTotalBitLength()");
+                else
+                    dynamicParts.Add($"(((global::BitSerializer.IBitSerializable?)this.{field.MemberName})?.GetTotalBitLength() ?? 0)");
             }
             else
             {

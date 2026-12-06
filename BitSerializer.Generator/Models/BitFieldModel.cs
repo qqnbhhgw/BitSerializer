@@ -26,6 +26,8 @@ internal class BitFieldModel
     public bool IsNumericOrEnum { get; set; }
     public bool IsEnum { get; set; }
     public string? EnumUnderlyingTypeName { get; set; }
+    public bool IsBool { get; set; }
+    public bool IsFloatingPoint { get; set; }
     public bool IsList { get; set; }
     public bool IsArray { get; set; }
     public string? ListElementTypeName { get; set; }
@@ -36,6 +38,8 @@ internal class BitFieldModel
     public bool ListElementIsNumericOrEnum { get; set; }
     public bool ListElementIsEnum { get; set; }
     public string? ListElementEnumUnderlyingTypeName { get; set; }
+    public bool ListElementIsBool { get; set; }
+    public bool ListElementIsFloatingPoint { get; set; }
     public bool NestedCanSkipClear { get; set; }
     public int? FixedCount { get; set; }
     public string? RelatedMemberName { get; set; }

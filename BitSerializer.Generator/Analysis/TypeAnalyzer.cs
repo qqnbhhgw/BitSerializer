@@ -75,6 +75,7 @@ internal static class TypeAnalyzer
             containingTypes.Insert(0, new ContainingTypeInfo
             {
                 Name = containingType.Name,
+                TypeParameterList = FormatTypeParameterList(containingType),
                 IsClass = containingType.TypeKind == TypeKind.Class,
                 IsRecord = containingType.IsRecord
             });
@@ -120,10 +121,12 @@ internal static class TypeAnalyzer
                 ? ""
                 : symbol.ContainingNamespace.ToDisplayString(),
             TypeName = symbol.Name,
+            TypeParameterList = FormatTypeParameterList(symbol),
             FullyQualifiedName = symbol.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat),
             IsClass = symbol.TypeKind == TypeKind.Class,
             IsRecord = symbol.IsRecord,
-            IsOpenGeneric = symbol.TypeParameters.Length > 0,
+            IsOpenGeneric = symbol.TypeParameters.Length > 0 || containingTypes.Any(c => !string.IsNullOrEmpty(c.TypeParameterList)),
+            IsAbstract = symbol.IsAbstract,
             ContainingTypes = containingTypes,
             HasBitSerializableBaseType = hasBitSerializableBase,
             BaseBitLength = baseBitLength,
@@ -239,6 +242,14 @@ internal static class TypeAnalyzer
                 field.MemberTypeName = "string";
                 field.MemberTypeFullName = "string";
                 PopulateStringValueConverterMetadata(member, memberType, field);
+
+                // Preserve [BitCrcInclude] so the CRC aggregator sees this field.
+                var crcIncludeAttrFs = GetAttribute(member, "BitSerializer.BitCrcIncludeAttribute");
+                if (crcIncludeAttrFs != null && crcIncludeAttrFs.ConstructorArguments.Length > 0)
+                {
+                    field.CrcTargetFieldName = crcIncludeAttrFs.ConstructorArguments[0].Value as string;
+                }
+
                 currentBitIndex += field.BitLength;
                 model.Fields.Add(field);
                 continue;
@@ -626,6 +637,23 @@ internal static class TypeAnalyzer
                 parsedBindings.Add((rmn, rvc, rrk, rcs));
             }
 
+            // BITS062 — every binding's RelationKind must be a known enum value (0 = Count,
+            // 1 = ByteLength). Reject out-of-range casts (e.g. `(BitRelationKind)99`) upfront for
+            // both single and dual [BitFieldRelated] bindings.
+            foreach (var b in parsedBindings)
+            {
+                if (b.RelationKind != 0 && b.RelationKind != 1)
+                {
+                    return new AnalyzeResult
+                    {
+                        Diagnostic = Diagnostic.Create(
+                            DiagnosticDescriptors.UnknownRelationKind,
+                            member.Locations.FirstOrDefault(),
+                            member.Name, symbol.Name, b.RelationKind)
+                    };
+                }
+            }
+
             INamedTypeSymbol? primaryConverterSym = null;
             if (parsedBindings.Count == 1)
             {
@@ -637,25 +665,6 @@ internal static class TypeAnalyzer
             }
             else if (parsedBindings.Count == 2)
             {
-                // Codex review round-6 P2: BITS062 — every binding's RelationKind must be a known
-                // enum value (0 = Count, 1 = ByteLength). An out-of-range explicit cast
-                // (e.g. `(BitRelationKind)99`) would otherwise let `FirstOrDefault(b =>
-                // b.RelationKind == 0 / 1)` below return a default tuple and silently drop the
-                // matching binding — user-visible second [BitFieldRelated] becomes a no-op without
-                // a diagnostic. Reject up front.
-                foreach (var b in parsedBindings)
-                {
-                    if (b.RelationKind != 0 && b.RelationKind != 1)
-                    {
-                        return new AnalyzeResult
-                        {
-                            Diagnostic = Diagnostic.Create(
-                                DiagnosticDescriptors.UnknownRelationKind,
-                                member.Locations.FirstOrDefault(),
-                                member.Name, symbol.Name, b.RelationKind)
-                        };
-                    }
-                }
                 // BITS058: the two must carry orthogonal information (different RelationKind).
                 if (parsedBindings[0].RelationKind == parsedBindings[1].RelationKind)
                 {
@@ -796,6 +805,7 @@ internal static class TypeAnalyzer
                 {
                     switch (tc.Value)
                     {
+                        case bool bv: parsed = bv ? 1L : 0L; break;
                         case sbyte sb: parsed = sb; break;
                         case byte b: parsed = b; break;
                         case short s: parsed = s; break;
@@ -921,6 +931,16 @@ internal static class TypeAnalyzer
                     {
                         var typeId = (int)polyAttr.ConstructorArguments[0].Value!;
                         var concreteType = (INamedTypeSymbol)polyAttr.ConstructorArguments[1].Value!;
+                        if (concreteType.IsAbstract)
+                        {
+                            return new AnalyzeResult
+                            {
+                                Diagnostic = Diagnostic.Create(
+                                    DiagnosticDescriptors.PolymorphicMappingCannotBeAbstract,
+                                    member.Locations.FirstOrDefault(),
+                                    member.Name, symbol.Name, typeId, concreteType.ToDisplayString())
+                            };
+                        }
                         field.PolyMappings.Add(new PolyMapping
                         {
                             TypeId = typeId,
@@ -945,7 +965,38 @@ internal static class TypeAnalyzer
 
                 if (IsNumericOrEnum(elementType!))
                 {
-                    int elementBits = explicitBitLength ?? GetDefaultBitLength(elementType!);
+                    int defaultBits = GetDefaultBitLength(elementType!);
+                    int elementBits = explicitBitLength ?? defaultBits;
+                    if (IsBoolType(elementType!))
+                    {
+                        if (elementBits < 1 || elementBits > 64)
+                        {
+                            return new AnalyzeResult
+                            {
+                                Diagnostic = Diagnostic.Create(
+                                    DiagnosticDescriptors.InvalidPrimitiveBitLength,
+                                    member.Locations.FirstOrDefault(),
+                                    member.Name, elementType!.ToDisplayString(), symbol.Name, elementBits,
+                                    "Boolean element bit length must be between 1 and 64.")
+                            };
+                        }
+                        field.ListElementIsBool = true;
+                    }
+                    else if (IsFloatingPointType(elementType!))
+                    {
+                        if (explicitBitLength.HasValue && explicitBitLength.Value != defaultBits)
+                        {
+                            return new AnalyzeResult
+                            {
+                                Diagnostic = Diagnostic.Create(
+                                    DiagnosticDescriptors.InvalidPrimitiveBitLength,
+                                    member.Locations.FirstOrDefault(),
+                                    member.Name, elementType!.ToDisplayString(), symbol.Name, explicitBitLength.Value,
+                                    $"IEEE-754 floating-point element type '{elementType!.Name}' requires an exact bit length of {defaultBits}.")
+                            };
+                        }
+                        field.ListElementIsFloatingPoint = true;
+                    }
                     field.ListElementBitLength = elementBits;
                     field.ListElementIsNested = false;
                     field.ListElementIsNumericOrEnum = true;
@@ -976,7 +1027,9 @@ internal static class TypeAnalyzer
                         field.NestedEndianTypeFullName = field.ListElementTypeFullName;
                     }
                 }
-                else if (ImplementsBitSerializable(elementType!))
+                else if (ImplementsBitSerializable(elementType!)
+                         || (elementType is ITypeParameterSymbol elemTp
+                             && elemTp.ConstraintTypes.Any(c => HasAttribute(c, "BitSerializer.BitSerializeAttribute") || IsOrImplementsBitSerializable(c))))
                 {
                     if (elementType is ITypeParameterSymbol elemTypeParam
                         && !elemTypeParam.HasConstructorConstraint
@@ -1082,6 +1135,41 @@ internal static class TypeAnalyzer
                     field.EnumUnderlyingTypeName = GetSimpleTypeName(underlying);
                     field.BitLength = explicitBitLength ?? GetDefaultBitLength(underlying);
                 }
+                else if (IsBoolType(memberType))
+                {
+                    field.IsBool = true;
+                    field.BitLength = explicitBitLength ?? 1;
+                    if (field.BitLength < 1 || field.BitLength > 64)
+                    {
+                        return new AnalyzeResult
+                        {
+                            Diagnostic = Diagnostic.Create(
+                                DiagnosticDescriptors.InvalidPrimitiveBitLength,
+                                member.Locations.FirstOrDefault(),
+                                member.Name, memberType.ToDisplayString(), symbol.Name, field.BitLength,
+                                "Boolean field bit length must be between 1 and 64.")
+                        };
+                    }
+                }
+                else if (IsFloatingPointType(memberType))
+                {
+                    field.IsFloatingPoint = true;
+                    int defaultBits = GetDefaultBitLength(memberType);
+                    bool hasIntegralWireConverter = field.ValueConverterIsStronglyTyped
+                        && !IsEffectiveWireFloatingPoint(field);
+                    if (explicitBitLength.HasValue && !hasIntegralWireConverter && explicitBitLength.Value != defaultBits)
+                    {
+                        return new AnalyzeResult
+                        {
+                            Diagnostic = Diagnostic.Create(
+                                DiagnosticDescriptors.InvalidPrimitiveBitLength,
+                                member.Locations.FirstOrDefault(),
+                                member.Name, memberType.ToDisplayString(), symbol.Name, explicitBitLength.Value,
+                                $"IEEE-754 floating-point type '{memberType.Name}' requires an exact bit length of {defaultBits}.")
+                        };
+                    }
+                    field.BitLength = explicitBitLength ?? defaultBits;
+                }
                 else
                 {
                     field.BitLength = explicitBitLength ?? GetDefaultBitLength(memberType);
@@ -1092,16 +1180,30 @@ internal static class TypeAnalyzer
                 currentBitIndex += field.BitLength;
 
                 if (field.ValueConverterIsStronglyTyped
-                    && field.ValueConverterWireBitWidth < field.BitLength)
+                    && field.ValueConverterWireTypeFullName != "bool")
                 {
-                    return new AnalyzeResult
+                    if (IsEffectiveWireFloatingPoint(field) && field.BitLength != field.ValueConverterWireBitWidth)
                     {
-                        Diagnostic = Diagnostic.Create(
-                            DiagnosticDescriptors.ValueConverterWireTypeTooSmall,
-                            member.Locations.FirstOrDefault(),
-                            member.Name, symbol.Name, field.ValueConverterWireTypeFullName,
-                            field.ValueConverterWireBitWidth, field.BitLength)
-                    };
+                        return new AnalyzeResult
+                        {
+                            Diagnostic = Diagnostic.Create(
+                                DiagnosticDescriptors.InvalidPrimitiveBitLength,
+                                member.Locations.FirstOrDefault(),
+                                member.Name, field.ValueConverterWireTypeFullName!, symbol.Name, field.BitLength,
+                                $"IEEE-754 floating-point wire type '{field.ValueConverterWireTypeFullName}' requires an exact bit length of {field.ValueConverterWireBitWidth}.")
+                        };
+                    }
+                    if (field.ValueConverterWireBitWidth < field.BitLength)
+                    {
+                        return new AnalyzeResult
+                        {
+                            Diagnostic = Diagnostic.Create(
+                                DiagnosticDescriptors.ValueConverterWireTypeTooSmall,
+                                member.Locations.FirstOrDefault(),
+                                member.Name, symbol.Name, field.ValueConverterWireTypeFullName,
+                                field.ValueConverterWireBitWidth, field.BitLength)
+                        };
+                    }
                 }
             }
             else if (HasAttribute(memberType, "BitSerializer.BitSerializeAttribute"))
@@ -1149,7 +1251,7 @@ internal static class TypeAnalyzer
             }
             else if (memberType is ITypeParameterSymbol typeParam &&
                      (typeParam.ConstraintTypes.Any(c => HasAttribute(c, "BitSerializer.BitSerializeAttribute")) ||
-                      typeParam.ConstraintTypes.Any(c => ImplementsBitSerializable(c)) ||
+                      typeParam.ConstraintTypes.Any(c => IsOrImplementsBitSerializable(c)) ||
                       ImplementsBitSerializable(memberType)))
             {
                 if (!typeParam.HasConstructorConstraint && !typeParam.HasValueTypeConstraint)
@@ -1265,7 +1367,7 @@ internal static class TypeAnalyzer
             // mutually exclusive with [BitCrc] / [BitFieldRelated] / [BitFieldCount] / [BitPoly].
             if (field.HasConstantValue)
             {
-                if (!field.IsNumericOrEnum || field.IsList || field.IsFixedString
+                if (!field.IsNumericOrEnum || field.IsFloatingPoint || field.IsList || field.IsFixedString
                     || field.IsTerminatedString || field.IsLengthPrefixString
                     || field.IsNestedType || field.IsPolymorphic || field.IsTypeParameter)
                 {
@@ -1278,6 +1380,19 @@ internal static class TypeAnalyzer
                             field.IsList,
                             field.IsFixedString || field.IsTerminatedString || field.IsLengthPrefixString,
                             field.IsNestedType, field.IsPolymorphic, field.IsTypeParameter)
+                    };
+                }
+
+                if (field.IsBool && (field.ConstantValueIsUnsignedOverflow || field.ConstantValue < 0 || field.ConstantValue > 1))
+                {
+                    return new AnalyzeResult
+                    {
+                        Diagnostic = Diagnostic.Create(
+                            DiagnosticDescriptors.FieldValueOverflowsBitLength,
+                            member.Locations.FirstOrDefault(),
+                            member.Name, symbol.Name, field.BitLength,
+                            field.ConstantValue, ComputeBitsRequired(field.ConstantValue),
+                            (long)0, (long)1)
                     };
                 }
 
@@ -1836,6 +1951,28 @@ internal static class TypeAnalyzer
                 // size into that same property, only for the next call's base.Serialize re-overwrite
                 // (or in a round-trip scenario, the wire still carries an inconsistent pair).
                 var carrierForConstCheck = relatedIdx >= 0 ? model.Fields[relatedIdx] : inheritedCarrier;
+                if (carrierForConstCheck != null
+                    && (!carrierForConstCheck.IsNumericOrEnum
+                        || carrierForConstCheck.IsBool
+                        || carrierForConstCheck.IsFloatingPoint
+                        || carrierForConstCheck.IsList
+                        || carrierForConstCheck.IsFixedString
+                        || carrierForConstCheck.IsTerminatedString
+                        || carrierForConstCheck.IsLengthPrefixString
+                        || carrierForConstCheck.IsLengthFieldString
+                        || carrierForConstCheck.IsNestedType
+                        || carrierForConstCheck.IsPolymorphic
+                        || carrierForConstCheck.IsTypeParameter))
+                {
+                    return new AnalyzeResult
+                    {
+                        Diagnostic = Diagnostic.Create(
+                            DiagnosticDescriptors.RelatedCarrierMustBeIntegralOrEnum,
+                            symbol.Locations.FirstOrDefault(),
+                            dep.MemberName, symbol.Name,
+                            carrierForConstCheck.MemberName, referenceKind)
+                    };
+                }
                 if (carrierForConstCheck != null && carrierForConstCheck.HasConstantValue)
                 {
                     return new AnalyzeResult
@@ -1900,8 +2037,9 @@ internal static class TypeAnalyzer
             {
                 if (!crcField.IsCrcResult) continue;
 
-                // Validate CRC field byte alignment
-                if ((crcField.BitStartIndex % 8) != 0 || (crcField.BitLength % 8) != 0 || crcField.BitLength == 0)
+                // Validate CRC field byte alignment and integer/enum type
+                if (!crcField.IsNumericOrEnum || crcField.IsBool || crcField.IsFloatingPoint
+                    || (crcField.BitStartIndex % 8) != 0 || (crcField.BitLength % 8) != 0 || crcField.BitLength == 0)
                 {
                     return new AnalyzeResult
                     {
@@ -2300,12 +2438,79 @@ internal static class TypeAnalyzer
         return true;
     }
 
+    private static bool IsEffectiveWireFloatingPoint(BitFieldModel f)
+    {
+        if (f.ValueConverterIsStronglyTyped && f.ValueConverterWireTypeFullName != null)
+        {
+            return f.ValueConverterWireTypeFullName == "float"
+                || f.ValueConverterWireTypeFullName == "global::System.Single"
+                || f.ValueConverterWireTypeFullName == "double"
+                || f.ValueConverterWireTypeFullName == "global::System.Double"
+                || f.ValueConverterWireTypeFullName == "Half"
+                || f.ValueConverterWireTypeFullName == "global::System.Half";
+        }
+        return f.IsFloatingPoint;
+    }
+
+    private static bool IsMemberEffectiveWireFloatingPoint(ISymbol member, ITypeSymbol memberType)
+    {
+        foreach (var relatedAttr in GetAttributes(member, "BitSerializer.BitFieldRelatedAttribute"))
+        {
+            INamedTypeSymbol? convSym = null;
+            if (relatedAttr.ConstructorArguments.Length > 1
+                && !relatedAttr.ConstructorArguments[1].IsNull
+                && relatedAttr.ConstructorArguments[1].Value is INamedTypeSymbol ctorSym)
+            {
+                convSym = ctorSym;
+            }
+            else if (relatedAttr.ConstructorArguments.Length == 1
+                && !relatedAttr.ConstructorArguments[0].IsNull
+                && relatedAttr.ConstructorArguments[0].Value is INamedTypeSymbol singleCtorSym)
+            {
+                convSym = singleCtorSym;
+            }
+            if (convSym == null)
+            {
+                foreach (var named in relatedAttr.NamedArguments)
+                {
+                    if (named.Key == "ValueConverterType" && named.Value.Value is INamedTypeSymbol ns)
+                    {
+                        convSym = ns;
+                        break;
+                    }
+                }
+            }
+            if (convSym == null)
+                continue;
+
+            var contextTyped = convSym.AllInterfaces.FirstOrDefault(i =>
+                i.OriginalDefinition.ToDisplayString()
+                    == "BitSerializer.IBitFieldValueConverter<TProperty, TWire, TContext>"
+                && i.TypeArguments.Length == 3
+                && SymbolEqualityComparer.Default.Equals(i.TypeArguments[0], memberType));
+            var typed = contextTyped ?? convSym.AllInterfaces.FirstOrDefault(i =>
+                i.OriginalDefinition.ToDisplayString()
+                    == "BitSerializer.IBitFieldValueConverter<TProperty, TWire>"
+                && i.TypeArguments.Length == 2
+                && SymbolEqualityComparer.Default.Equals(i.TypeArguments[0], memberType));
+            if (typed != null)
+            {
+                var wireType = typed.TypeArguments[1];
+                int wireBitWidth = GetDefaultBitLength(wireType);
+                if (wireBitWidth > 0 || SymbolEqualityComparer.Default.Equals(wireType, memberType))
+                    return IsFloatingPointType(wireType);
+            }
+            break;
+        }
+        return IsFloatingPointType(memberType);
+    }
+
     internal static bool TryMatchPackGroup(List<BitFieldModel> fields, int startIdx, List<CrcGroup> crcGroups, out int endIdx, out int packBits)
     {
         endIdx = startIdx;
         packBits = 0;
         var first = fields[startIdx];
-        if (!first.IsNumericOrEnum || first.IsCrcResult || first.Endian != 0)
+        if (!first.IsNumericOrEnum || IsEffectiveWireFloatingPoint(first) || first.IsCrcResult || first.Endian != 0)
             return false;
         if ((first.BitStartIndex & 7) != 0)
             return false;
@@ -2315,7 +2520,7 @@ internal static class TypeAnalyzer
         for (int j = startIdx; j < fields.Count; j++)
         {
             var f = fields[j];
-            if (!f.IsNumericOrEnum || f.IsCrcResult || f.Endian != 0)
+            if (!f.IsNumericOrEnum || IsEffectiveWireFloatingPoint(f) || f.IsCrcResult || f.Endian != 0)
                 return false;
             // Don't cross a dynamic CRC start/end marker in the middle of a pack
             if (j > startIdx)
@@ -2432,6 +2637,7 @@ internal static class TypeAnalyzer
                     bitOffset += bl;
                     continue;
                 }
+                if (IsMemberEffectiveWireFloatingPoint(member, memberType)) return false;
                 if (GetAttribute(member, "BitSerializer.BitCrcAttribute") != null) return false;
                 pendingSubBits += bl;
                 bitOffset += bl;
@@ -2870,7 +3076,7 @@ internal static class TypeAnalyzer
                     // else (list / nested type / type parameter) would let an inherited reference
                     // through analysis but still fail at codegen. Reject up front so BITS061's
                     // diagnostic stays the user-facing answer.
-                    if (!IsNumericOrEnum(memberType)) continue;
+                    if (!IsIntegralOrEnum(memberType)) continue;
 
                     var stub = BuildInheritedFieldStub(member, memberType);
                     if (stub != null) sink.Add(stub);
@@ -3005,10 +3211,26 @@ internal static class TypeAnalyzer
         };
     }
 
-    private static bool IsNumericOrEnum(ITypeSymbol type)
+    private static bool IsBoolType(ITypeSymbol type)
+        => type.SpecialType == SpecialType.System_Boolean;
+
+    private static bool IsFloatingPointType(ITypeSymbol type)
+        => type.SpecialType == SpecialType.System_Single
+        || type.SpecialType == SpecialType.System_Double
+        || (type.Name == "Half" && type.ContainingNamespace?.ToDisplayString() == "System");
+
+    private static bool IsIntegralOrEnum(ITypeSymbol type)
     {
         if (type.TypeKind == TypeKind.Enum) return true;
         return SupportedSpecialTypes.Contains(type.SpecialType);
+    }
+
+    private static bool IsNumericOrEnum(ITypeSymbol type)
+    {
+        if (type.TypeKind == TypeKind.Enum) return true;
+        return SupportedSpecialTypes.Contains(type.SpecialType)
+            || IsBoolType(type)
+            || IsFloatingPointType(type);
     }
 
     private static bool IsListType(ITypeSymbol type, out ITypeSymbol? elementType, out bool isArray)
@@ -3038,16 +3260,21 @@ internal static class TypeAnalyzer
             var underlying = ((INamedTypeSymbol)type).EnumUnderlyingType!;
             return GetDefaultBitLength(underlying);
         }
+        if (type.Name == "Half" && type.ContainingNamespace?.ToDisplayString() == "System")
+            return 16;
         return type.SpecialType switch
         {
+            SpecialType.System_Boolean => 1,
             SpecialType.System_Byte => 8,
             SpecialType.System_SByte => 8,
             SpecialType.System_Int16 => 16,
             SpecialType.System_UInt16 => 16,
             SpecialType.System_Int32 => 32,
             SpecialType.System_UInt32 => 32,
+            SpecialType.System_Single => 32,
             SpecialType.System_Int64 => 64,
             SpecialType.System_UInt64 => 64,
+            SpecialType.System_Double => 64,
             _ => 0
         };
     }
@@ -3234,16 +3461,21 @@ internal static class TypeAnalyzer
 
     private static string GetSimpleTypeName(ITypeSymbol type)
     {
+        if (type.Name == "Half" && type.ContainingNamespace?.ToDisplayString() == "System")
+            return "global::System.Half";
         return type.SpecialType switch
         {
+            SpecialType.System_Boolean => "bool",
             SpecialType.System_Byte => "byte",
             SpecialType.System_SByte => "sbyte",
             SpecialType.System_Int16 => "short",
             SpecialType.System_UInt16 => "ushort",
             SpecialType.System_Int32 => "int",
             SpecialType.System_UInt32 => "uint",
+            SpecialType.System_Single => "float",
             SpecialType.System_Int64 => "long",
             SpecialType.System_UInt64 => "ulong",
+            SpecialType.System_Double => "double",
             _ => type.Name
         };
     }
@@ -3452,6 +3684,19 @@ internal static class TypeAnalyzer
         }
 
         return false;
+    }
+
+    private static string FormatTypeParameterList(INamedTypeSymbol symbol)
+    {
+        if (symbol.TypeParameters.Length == 0)
+            return "";
+        return "<" + string.Join(", ", symbol.TypeParameters.Select(tp => tp.Name)) + ">";
+    }
+
+    private static bool IsOrImplementsBitSerializable(ITypeSymbol type)
+    {
+        return type.ToDisplayString() == "BitSerializer.IBitSerializable"
+            || ImplementsBitSerializable(type);
     }
 
     private static bool ImplementsBitSerializable(ITypeSymbol type)

@@ -17,6 +17,8 @@ Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "BenchmarkTests", "Benchmark
 EndProject
 Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "BitSerializer.Generator", "BitSerializer.Generator\BitSerializer.Generator.csproj", "{BBDE67DF-2CDB-4A5E-8027-861C35CCD9B2}"
 EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "BitSerializer.Generator.Tests", "BitSerializer.Generator.Tests\BitSerializer.Generator.Tests.csproj", "{83449CC9-6180-45AF-8379-AC6FF70369AA}"
+EndProject
 Global
 	GlobalSection(SolutionConfigurationPlatforms) = preSolution
 		Debug|Any CPU = Debug|Any CPU
@@ -75,6 +77,18 @@ Global
 		{BBDE67DF-2CDB-4A5E-8027-861C35CCD9B2}.Release|x64.Build.0 = Release|Any CPU
 		{BBDE67DF-2CDB-4A5E-8027-861C35CCD9B2}.Release|x86.ActiveCfg = Release|Any CPU
 		{BBDE67DF-2CDB-4A5E-8027-861C35CCD9B2}.Release|x86.Build.0 = Release|Any CPU
+		{83449CC9-6180-45AF-8379-AC6FF70369AA}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{83449CC9-6180-45AF-8379-AC6FF70369AA}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{83449CC9-6180-45AF-8379-AC6FF70369AA}.Debug|x64.ActiveCfg = Debug|Any CPU
+		{83449CC9-6180-45AF-8379-AC6FF70369AA}.Debug|x64.Build.0 = Debug|Any CPU
+		{83449CC9-6180-45AF-8379-AC6FF70369AA}.Debug|x86.ActiveCfg = Debug|Any CPU
+		{83449CC9-6180-45AF-8379-AC6FF70369AA}.Debug|x86.Build.0 = Debug|Any CPU
+		{83449CC9-6180-45AF-8379-AC6FF70369AA}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{83449CC9-6180-45AF-8379-AC6FF70369AA}.Release|Any CPU.Build.0 = Release|Any CPU
+		{83449CC9-6180-45AF-8379-AC6FF70369AA}.Release|x64.ActiveCfg = Release|Any CPU
+		{83449CC9-6180-45AF-8379-AC6FF70369AA}.Release|x64.Build.0 = Release|Any CPU
+		{83449CC9-6180-45AF-8379-AC6FF70369AA}.Release|x86.ActiveCfg = Release|Any CPU
+		{83449CC9-6180-45AF-8379-AC6FF70369AA}.Release|x86.Build.0 = Release|Any CPU
 	EndGlobalSection
 	GlobalSection(SolutionProperties) = preSolution
 		HideSolutionNode = FALSE

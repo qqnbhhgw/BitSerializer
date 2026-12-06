@@ -14,7 +14,12 @@ public static class BitSerializerLSB
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static OperationStatus TrySerialize<T>(T obj, Span<byte> destination, out int bytesWritten)
         where T : IBitSerializable
-        => obj.TrySerializeLSB(destination, out bytesWritten);
+    {
+        if (BitSerializerDefaults.IsGeneratedOrReferenceType<T>())
+            return obj.TrySerializeLSB(destination, out bytesWritten);
+
+        return BitSerializerDefaults.TrySerializeStructLSB(ref obj, destination, out bytesWritten);
+    }
 
     /// <summary>
     /// Deserializes into an existing value. A non-success status may leave it partially updated.
@@ -24,7 +29,7 @@ public static class BitSerializerLSB
     public static OperationStatus TryDeserialize<T>(ReadOnlySpan<byte> source, ref T value, out int bytesConsumed)
         where T : IBitSerializable
     {
-        if (!typeof(T).IsValueType || default(T) is IBitSerializableGenerated)
+        if (BitSerializerDefaults.IsGeneratedOrReferenceType<T>())
             return value.TryDeserializeLSB(source, out bytesConsumed);
 
         return BitSerializerDefaults.TryDeserializeStructLSB(source, ref value, out bytesConsumed);
@@ -45,7 +50,7 @@ public static class BitSerializerLSB
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static T Deserialize<T>(ReadOnlySpan<byte> bytes) where T : IBitSerializable, new()
     {
-        if (!typeof(T).IsValueType || default(T) is IBitSerializableGenerated)
+        if (BitSerializerDefaults.IsGeneratedOrReferenceType<T>())
         {
             var result = new T();
             result.DeserializeRootLSB(bytes);
@@ -69,11 +74,24 @@ public static class BitSerializerLSB
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static byte[] Serialize<T>(T obj) where T : IBitSerializable
-        => obj.SerializeArrayLSB();
+    {
+        if (BitSerializerDefaults.IsGeneratedOrReferenceType<T>())
+            return obj.SerializeArrayLSB();
+
+        return BitSerializerDefaults.SerializeStructArrayLSB(ref obj);
+    }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static void Serialize<T>(T obj, Span<byte> bytes) where T : IBitSerializable
-        => obj.SerializeSpanLSB(bytes);
+    {
+        if (BitSerializerDefaults.IsGeneratedOrReferenceType<T>())
+        {
+            obj.SerializeSpanLSB(bytes);
+            return;
+        }
+
+        BitSerializerDefaults.SerializeStructSpanLSB(ref obj, bytes);
+    }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static byte[] Serialize(object obj, Type type)

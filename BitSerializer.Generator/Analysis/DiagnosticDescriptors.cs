@@ -508,4 +508,28 @@ internal static class DiagnosticDescriptors
         DiagnosticSeverity.Error,
         true);
 
+    public static readonly DiagnosticDescriptor InvalidPrimitiveBitLength = new(
+        "BITS064",
+        "Invalid bit length for primitive field",
+        "Member '{0}' of type '{1}' in '{2}' has invalid bit length {3} ({4})",
+        "BitSerializer",
+        DiagnosticSeverity.Error,
+        true);
+
+    public static readonly DiagnosticDescriptor RelatedCarrierMustBeIntegralOrEnum = new(
+        "BITS065",
+        "[BitFieldRelated] carrier must be an integer or enum scalar",
+        "Member '{0}' in '{1}' references '{2}' ({3}), which must be an integer or enum scalar field (not bool, floating-point, string, collection, or nested type)",
+        "BitSerializer",
+        DiagnosticSeverity.Error,
+        true);
+
+    public static readonly DiagnosticDescriptor PolymorphicMappingCannotBeAbstract = new(
+        "BITS066",
+        "[BitPoly] concrete type cannot be abstract",
+        "Member '{0}' in '{1}' maps discriminator {2} to abstract type '{3}', which cannot be instantiated during deserialization",
+        "BitSerializer",
+        DiagnosticSeverity.Error,
+        true);
+
 }

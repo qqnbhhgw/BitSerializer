@@ -1,6 +1,5 @@
 #nullable enable
 
-using System.Buffers;
 using System.Runtime.CompilerServices;
 using System.Text;
 using System.Text.Unicode;
@@ -54,12 +53,10 @@ public static class BitStringHelper
             return Encoding.UTF8.GetBytes(chars, destination);
 
         // Single-pass SIMD UTF-8 encoding with clean scalar-boundary truncation (no binary search).
+        // With replaceInvalidSequences: true, Utf8.FromUtf16 only returns Done or DestinationTooSmall.
         var target = destination[..byteLimit];
-        var status = Utf8.FromUtf16(chars, target, out _, out int bytesWritten, replaceInvalidSequences: true);
-        if (status == OperationStatus.Done || status == OperationStatus.DestinationTooSmall)
-            return bytesWritten;
-
-        return EncodeUtf8Fallback(chars, target);
+        Utf8.FromUtf16(chars, target, out _, out int bytesWritten, replaceInvalidSequences: true);
+        return bytesWritten;
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -83,13 +80,6 @@ public static class BitStringHelper
                 chars = chars[..terminator];
         }
         return chars;
-    }
-
-    [MethodImpl(MethodImplOptions.NoInlining)]
-    private static int EncodeUtf8Fallback(ReadOnlySpan<char> chars, Span<byte> target)
-    {
-        int charCount = GetPrefixCharCount(chars, Encoding.UTF8, target.Length);
-        return Encoding.UTF8.GetBytes(chars[..charCount], target);
     }
 
     [MethodImpl(MethodImplOptions.NoInlining)]
@@ -129,36 +119,4 @@ public static class BitStringHelper
         }
         return total;
     }
-
-    private static int GetPrefixCharCount(ReadOnlySpan<char> chars, Encoding encoding, int maxBytes)
-    {
-        if (chars.IsEmpty || maxBytes <= 0)
-            return 0;
-        if (encoding.GetByteCount(chars) <= maxBytes)
-            return chars.Length;
-
-        int low = 0;
-        int high = chars.Length;
-        while (low < high)
-        {
-            int middle = low + ((high - low + 1) >> 1);
-            if (SplitsSurrogatePair(chars, middle))
-                middle--;
-            if (middle <= low)
-                break;
-            if (encoding.GetByteCount(chars[..middle]) <= maxBytes)
-                low = middle;
-            else
-                high = middle - 1;
-        }
-
-        while (low > 0 && encoding.GetByteCount(chars[..low]) > maxBytes)
-            low--;
-        if (SplitsSurrogatePair(chars, low))
-            low--;
-        return low;
-    }
-
-    private static bool SplitsSurrogatePair(ReadOnlySpan<char> chars, int index)
-        => index > 0 && index < chars.Length && char.IsHighSurrogate(chars[index - 1]) && char.IsLowSurrogate(chars[index]);
 }

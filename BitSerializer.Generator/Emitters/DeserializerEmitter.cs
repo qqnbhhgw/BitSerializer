@@ -16,13 +16,30 @@ internal static class DeserializerEmitter
 
     public static string EmitTryIntoMethod(TypeModel model, string bitOrder)
     {
-        var sb = new StringBuilder(256);
+        var sb = new StringBuilder(384);
         var newKeyword = model.HasBitSerializableBaseType ? "new " : "";
         sb.AppendLine($"    public {newKeyword}global::System.Buffers.OperationStatus TryDeserialize{bitOrder}Into(global::System.ReadOnlySpan<byte> bytes, int bitOffset, object? context, bool reuseOnly, out int bitsConsumed)");
         sb.AppendLine("    {");
         sb.AppendLine($"        if ((bitOffset & 7) == 0)");
         sb.AppendLine($"            return TryDeserialize{bitOrder}IntoAligned(bytes, bitOffset >> 3, context, reuseOnly, out bitsConsumed);");
-        sb.AppendLine($"        return global::BitSerializer.BitSerializerDefaults.TryDeserialize{bitOrder}Into(this, bytes, bitOffset, context, reuseOnly, out bitsConsumed);");
+        sb.AppendLine("        bitsConsumed = 0;");
+        sb.AppendLine("        try");
+        sb.AppendLine("        {");
+        sb.AppendLine($"            bitsConsumed = Deserialize{bitOrder}Into(bytes, bitOffset, context, reuseOnly);");
+        sb.AppendLine("            return global::System.Buffers.OperationStatus.Done;");
+        sb.AppendLine("        }");
+        sb.AppendLine("        catch (global::BitSerializer.BitSerializationCapacityException)");
+        sb.AppendLine("        {");
+        sb.AppendLine("            return global::System.Buffers.OperationStatus.DestinationTooSmall;");
+        sb.AppendLine("        }");
+        sb.AppendLine("        catch (global::BitSerializer.BitSerializationNeedMoreDataException)");
+        sb.AppendLine("        {");
+        sb.AppendLine("            return global::System.Buffers.OperationStatus.NeedMoreData;");
+        sb.AppendLine("        }");
+        sb.AppendLine("        catch (global::System.IO.InvalidDataException)");
+        sb.AppendLine("        {");
+        sb.AppendLine("            return global::System.Buffers.OperationStatus.InvalidData;");
+        sb.AppendLine("        }");
         sb.AppendLine("    }");
         return sb.ToString();
     }
@@ -520,17 +537,33 @@ internal static class DeserializerEmitter
 
             if (f.HasConstantValue)
             {
-                string expected = $"unchecked(({typeName}){f.ConstantValue}L)";
-                sb.AppendLine($"        {typeName} _fixedVal_{f.MemberName} = unchecked(({typeName}){extracted});");
-                if (f.ConstantValueVerify)
+                if (f.IsBool)
                 {
-                    sb.AppendLine($"        if (_fixedVal_{f.MemberName} != {expected})");
-                    EmitFail(sb, tryIntoMode, FailKind.InvalidData, $"$\"Field '{f.MemberName}' expected pinned constant 0x{{({expected}):X}} but read 0x{{_fixedVal_{f.MemberName}:X}}\"", "            ");
+                    string expectedBool = f.ConstantValue != 0 ? "true" : "false";
+                    sb.AppendLine($"        bool _fixedVal_{f.MemberName} = ({extracted}) != 0;");
+                    if (f.ConstantValueVerify)
+                    {
+                        sb.AppendLine($"        if (_fixedVal_{f.MemberName} != {expectedBool})");
+                        EmitFail(sb, tryIntoMode, FailKind.InvalidData, $"$\"Field '{f.MemberName}' expected pinned constant {expectedBool} but read {{_fixedVal_{f.MemberName}}}\"", "            ");
+                    }
+                    sb.AppendLine($"        {memberAccess} = _fixedVal_{f.MemberName};");
+                    if (cacheWire)
+                        sb.AppendLine($"        var {wireLocal} = _fixedVal_{f.MemberName};");
                 }
-                string assignExpr = f.IsEnum ? $"({f.MemberTypeFullName})_fixedVal_{f.MemberName}" : $"_fixedVal_{f.MemberName}";
-                sb.AppendLine($"        {memberAccess} = {assignExpr};");
-                if (cacheWire)
-                    sb.AppendLine($"        var {wireLocal} = {assignExpr};");
+                else
+                {
+                    string expected = $"unchecked(({typeName}){f.ConstantValue}L)";
+                    sb.AppendLine($"        {typeName} _fixedVal_{f.MemberName} = unchecked(({typeName}){extracted});");
+                    if (f.ConstantValueVerify)
+                    {
+                        sb.AppendLine($"        if (_fixedVal_{f.MemberName} != {expected})");
+                        EmitFail(sb, tryIntoMode, FailKind.InvalidData, $"$\"Field '{f.MemberName}' expected pinned constant 0x{{({expected}):X}} but read 0x{{_fixedVal_{f.MemberName}:X}}\"", "            ");
+                    }
+                    string assignExpr = f.IsEnum ? $"({f.MemberTypeFullName})_fixedVal_{f.MemberName}" : $"_fixedVal_{f.MemberName}";
+                    sb.AppendLine($"        {memberAccess} = {assignExpr};");
+                    if (cacheWire)
+                        sb.AppendLine($"        var {wireLocal} = {assignExpr};");
+                }
             }
             else
             {
@@ -538,8 +571,8 @@ internal static class DeserializerEmitter
                 if (f.ValueConverterTypeFullName != null && f.ValueConverterHasDeserialize)
                 {
                     var wireT = f.ValueConverterWireTypeFullName ?? typeName;
-                    var typedRaw = $"unchecked(({wireT}){extracted})";
-                    var objRaw = $"(object)unchecked(({typeName}){extracted})";
+                    var typedRaw = wireT == "bool" ? $"(({extracted}) != 0)" : $"unchecked(({wireT}){extracted})";
+                    var objRaw = f.IsBool ? $"(object)(({extracted}) != 0)" : $"(object)unchecked(({typeName}){extracted})";
                     var convertCall = f.ValueConverterIsStronglyTyped
                         ? f.ValueConverterIsContextTyped
                             ? $"{f.ValueConverterTypeFullName}.OnDeserializeConvert({typedRaw}, ({f.ValueConverterContextTypeFullName})context!)"
@@ -549,6 +582,10 @@ internal static class DeserializerEmitter
                             : $"{f.ValueConverterTypeFullName}.OnDeserializeConvert({objRaw})";
                     var castType = f.IsEnum ? f.MemberTypeFullName : typeName;
                     valueExpr = $"({castType}){convertCall}";
+                }
+                else if (f.IsBool)
+                {
+                    valueExpr = $"(({extracted}) != 0)";
                 }
                 else if (f.IsEnum)
                 {
@@ -602,6 +639,22 @@ internal static class DeserializerEmitter
 
         string ReadRaw(string targetType)
         {
+            if (targetType == "bool")
+            {
+                string wireT = SerializerEmitter.GetBitWireTypeName(field.BitLength);
+                return $"({ReadRaw(wireT)} != 0)";
+            }
+            if (SerializerEmitter.IsFloatingPointTypeName(targetType))
+            {
+                string floatEndian = helper.Contains("LSB") ? "LittleEndian" : "BigEndian";
+                if (byteOffsetExpr != null)
+                {
+                    string binMethod = SerializerEmitter.GetFloatBinaryMethodName(targetType);
+                    return $"global::System.Buffers.Binary.BinaryPrimitives.Read{binMethod}{floatEndian}({srcSpan}.Slice({byteOffsetExpr}))";
+                }
+                string unsignedT = SerializerEmitter.GetFloatUnsignedTypeName(targetType);
+                return SerializerEmitter.GetBitsToFloatExpr(targetType, $"{helper}.ValueLength<{unsignedT}>({srcSpan}, {bitOffsetExpr}, {field.BitLength})");
+            }
             if (isAlignedPrimitive)
             {
                 if (field.BitLength == 8)
@@ -616,6 +669,20 @@ internal static class DeserializerEmitter
         if (field.HasConstantValue)
         {
             string name = field.MemberName;
+            if (field.IsBool)
+            {
+                string expectedBool = field.ConstantValue != 0 ? "true" : "false";
+                sb.AppendLine($"        bool _fixedVal_{name} = {ReadRaw("bool")};");
+                if (field.ConstantValueVerify)
+                {
+                    sb.AppendLine($"        if (_fixedVal_{name} != {expectedBool})");
+                    EmitFail(sb, tryIntoMode, FailKind.InvalidData, $"$\"Field '{name}' expected pinned constant {expectedBool} but read {{_fixedVal_{name}}}\"", "            ");
+                }
+                sb.AppendLine($"        {memberAccess} = _fixedVal_{name};");
+                if (cacheWire)
+                    sb.AppendLine($"        var {wireLocal} = _fixedVal_{name};");
+                return;
+            }
             string expected = $"unchecked(({typeName}){field.ConstantValue}L)";
             sb.AppendLine($"        {typeName} _fixedVal_{name} = {ReadRaw(typeName)};");
             if (field.ConstantValueVerify)
@@ -690,8 +757,12 @@ internal static class DeserializerEmitter
             && (elemBits == 8 || elemBits == 16 || elemBits == 32 || elemBits == 64))
         {
             int elemBytes = elemBits >> 3;
-            string nativePrimType = field.ListElementIsEnum ? field.ListElementEnumUnderlyingTypeName! : SerializerEmitter.NormalizePrimitiveTypeName(elemTypeFullName);
-            bool matchesNativeWidth = SerializerEmitter.GetPrimitiveBitWidth(nativePrimType) == elemBits;
+            string nativePrimType = field.ListElementIsEnum
+                ? field.ListElementEnumUnderlyingTypeName!
+                : field.ListElementIsFloatingPoint
+                    ? SerializerEmitter.GetFloatUnsignedTypeName(elemTypeFullName)
+                    : SerializerEmitter.NormalizePrimitiveTypeName(elemTypeFullName);
+            bool matchesNativeWidth = !field.ListElementIsBool && SerializerEmitter.GetPrimitiveBitWidth(nativePrimType) == elemBits;
 
             if (field.ConsumeRemaining)
             {
@@ -717,7 +788,7 @@ internal static class DeserializerEmitter
                 EmitPrimitiveCollectionPrepareSpan(sb, field, memberAccess, elemTypeFullName, fixedN.ToString(), $"_dstSpan_{name}", tryIntoMode);
                 sb.AppendLine($"        if (_pfsAvail_{name} > 0)");
                 sb.AppendLine("        {");
-                EmitBulkPrimitiveReadIntoSpan(sb, srcSpan, $"_pfsByteStart_{name}", $"_dstSpan_{name}.Slice(0, _pfsAvail_{name})", $"_pfsAvail_{name}", elemBits, elemBytes, elemTypeFullName, nativePrimType, matchesNativeWidth, isLsb, "            ");
+                EmitBulkPrimitiveReadIntoSpan(sb, srcSpan, $"_pfsByteStart_{name}", $"_dstSpan_{name}.Slice(0, _pfsAvail_{name})", $"_pfsAvail_{name}", elemBits, elemBytes, elemTypeFullName, nativePrimType, matchesNativeWidth, field.ListElementIsBool, isLsb, "            ");
                 sb.AppendLine("        }");
                 sb.AppendLine($"        if (_pfsAvail_{name} < {fixedN}) _dstSpan_{name}.Slice(_pfsAvail_{name}, {fixedN} - _pfsAvail_{name}).Clear();");
                 if (tryIntoMode && field.IsArray)
@@ -883,7 +954,7 @@ internal static class DeserializerEmitter
         EmitPrimitiveCollectionPrepareSpan(sb, field, memberAccess, elemTypeFullName, countExpr, dstSpanVar, tryIntoMode);
         sb.AppendLine($"        if ({countExpr} > 0)");
         sb.AppendLine("        {");
-        EmitBulkPrimitiveReadIntoSpan(sb, srcSpan, byteOffsetExpr, dstSpanVar, countExpr, elemBits, elemBytes, elemTypeFullName, nativePrimType, matchesNativeWidth, isLsb, "            ");
+        EmitBulkPrimitiveReadIntoSpan(sb, srcSpan, byteOffsetExpr, dstSpanVar, countExpr, elemBits, elemBytes, elemTypeFullName, nativePrimType, matchesNativeWidth, field.ListElementIsBool, isLsb, "            ");
         sb.AppendLine("        }");
         if (tryIntoMode && field.IsArray)
             sb.AppendLine($"        if ({memberAccess}.Length > {countExpr}) global::System.Array.Clear({memberAccess}, {countExpr}, {memberAccess}.Length - ({countExpr}));");
@@ -892,8 +963,24 @@ internal static class DeserializerEmitter
     private static void EmitBulkPrimitiveReadIntoSpan(
         StringBuilder sb, string srcSpan, string byteOffsetExpr, string dstSpanExpr, string countExpr,
         int elemBits, int elemBytes, string elemFull, string nativePrimType, bool matchesNativeWidth,
-        bool isLsb, string indent)
+        bool isBool, bool isLsb, string indent)
     {
+        if (isBool)
+        {
+            string boolEndian = isLsb ? "LittleEndian" : "BigEndian";
+            string boolMethodType = elemBits == 16 ? "UInt16" : elemBits == 32 ? "UInt32" : "UInt64";
+            sb.AppendLine($"{indent}var _rDst = {dstSpanExpr};");
+            sb.AppendLine($"{indent}int _rOff = {byteOffsetExpr};");
+            sb.AppendLine($"{indent}for (int _i = 0; _i < _rDst.Length; _i++)");
+            sb.AppendLine($"{indent}{{");
+            if (elemBits == 8)
+                sb.AppendLine($"{indent}    _rDst[_i] = {srcSpan}[_rOff + _i] != 0;");
+            else
+                sb.AppendLine($"{indent}    _rDst[_i] = global::System.Buffers.Binary.BinaryPrimitives.Read{boolMethodType}{boolEndian}({srcSpan}.Slice(_rOff + _i * {elemBytes})) != 0;");
+            sb.AppendLine($"{indent}}}");
+            return;
+        }
+
         if (elemBits == 8 && matchesNativeWidth)
         {
             if (elemFull == "byte" || elemFull == "global::System.Byte")
@@ -968,8 +1055,12 @@ internal static class DeserializerEmitter
             if (byteOffsetExpr != null && (elemBits == 8 || elemBits == 16 || elemBits == 32 || elemBits == 64))
             {
                 int elemBytes = elemBits >> 3;
-                string nativePrimType = field.ListElementIsEnum ? field.ListElementEnumUnderlyingTypeName! : SerializerEmitter.NormalizePrimitiveTypeName(elemTypeFullName);
-                bool matchesNativeWidth = SerializerEmitter.GetPrimitiveBitWidth(nativePrimType) == elemBits;
+                string nativePrimType = field.ListElementIsEnum
+                    ? field.ListElementEnumUnderlyingTypeName!
+                    : field.ListElementIsFloatingPoint
+                        ? SerializerEmitter.GetFloatUnsignedTypeName(elemTypeFullName)
+                        : SerializerEmitter.NormalizePrimitiveTypeName(elemTypeFullName);
+                bool matchesNativeWidth = !field.ListElementIsBool && SerializerEmitter.GetPrimitiveBitWidth(nativePrimType) == elemBits;
                 EmitPrimitiveBulkCollectionDeserialize(sb, field, srcSpan, memberAccess, elemTypeFullName, nativePrimType, matchesNativeWidth, elemBits, elemBytes, byteOffsetExpr, $"_elemCount_{name}", isLsb, boundsAlreadyChecked: true, tryIntoMode);
                 sb.AppendLine($"        int {bitIndexVar} = _endBit_{name};");
                 return true;
@@ -978,9 +1069,10 @@ internal static class DeserializerEmitter
             EmitCollectionPreparationAligned(sb, field, memberAccess, elemTypeFullName, $"_elemCount_{name}", tryIntoMode);
             sb.AppendLine($"        for (int _i = 0; _i < _elemCount_{name}; _i++)");
             sb.AppendLine("        {");
+            string elemRead = BuildListElementBitRead(field, helper, srcSpan, bitIndexVar);
             sb.AppendLine(field.IsArray
-                ? $"            {memberAccess}[_i] = {helper}.ValueLength<{elemTypeFullName}>({srcSpan}, {bitIndexVar}, {elemBits});"
-                : $"            {memberAccess}.Add({helper}.ValueLength<{elemTypeFullName}>({srcSpan}, {bitIndexVar}, {elemBits}));");
+                ? $"            {memberAccess}[_i] = {elemRead};"
+                : $"            {memberAccess}.Add({elemRead});");
             sb.AppendLine($"            {bitIndexVar} += {elemBits};");
             sb.AppendLine("        }");
             EmitCollectionFinalization(sb, field, memberAccess, $"_elemCount_{name}", tryIntoMode);
@@ -1008,6 +1100,13 @@ internal static class DeserializerEmitter
             {
                 sb.AppendLine($"        {memberAccess} = new global::System.Collections.Generic.List<{elemTypeFullName}>();");
             }
+            else if (field.ListElementIsTypeParameter)
+            {
+                sb.AppendLine($"        if ({memberAccess} == null)");
+                EmitFail(sb, true, FailKind.Capacity, "\"\"", "            ", name, "1");
+                sb.AppendLine($"        int _listIndex_{name} = 0;");
+                sb.AppendLine($"        if (typeof({elemTypeFullName}).IsValueType) {memberAccess}.Clear();");
+            }
             else if (field.ListElementIsReferenceType)
             {
                 sb.AppendLine($"        if ({memberAccess} == null)");
@@ -1024,7 +1123,68 @@ internal static class DeserializerEmitter
         sb.AppendLine($"        while ({bitIndexVar} < _endBit_{name})");
         sb.AppendLine("        {");
 
-        if (manualElem)
+        if (field.ListElementIsTypeParameter)
+        {
+            if (tryIntoMode)
+            {
+                string indexExpr = isArray ? $"_arrayIndex_{name}" : $"_listIndex_{name}";
+                string lengthExpr = isArray ? $"{memberAccess}.Length" : $"{memberAccess}.Count";
+                string accessExpr = $"{memberAccess}[{indexExpr}]";
+                sb.AppendLine($"            {elemTypeFullName} _elem;");
+                sb.AppendLine($"            if (!typeof({elemTypeFullName}).IsValueType)");
+                sb.AppendLine("            {");
+                sb.AppendLine($"                if ({indexExpr} >= {lengthExpr})");
+                EmitFail(sb, true, FailKind.Capacity, "\"\"", "                    ", name, $"{indexExpr} + 1");
+                sb.AppendLine($"                _elem = {accessExpr};");
+                sb.AppendLine("                if (_elem == null)");
+                EmitFail(sb, true, FailKind.Capacity, "\"\"", "                    ", name, $"{indexExpr} + 1");
+                sb.AppendLine("            }");
+                sb.AppendLine("            else");
+                sb.AppendLine("            {");
+                sb.AppendLine($"                _elem = new {elemTypeFullName}();");
+                sb.AppendLine("            }");
+                sb.AppendLine($"            var _st_{name} = global::BitSerializer.BitSerializerDefaults.TryDeserialize{bitOrder}IntoGeneric(ref _elem, {srcSpan}, {bitIndexVar}, {ctxArg}, reuseOnly, out int _consumed_{name});");
+                sb.AppendLine($"            if (_st_{name} != global::System.Buffers.OperationStatus.Done) {{ bitsConsumed = 0; return _st_{name}; }}");
+            }
+            else
+            {
+                sb.AppendLine($"            {elemTypeFullName} _elem = new {elemTypeFullName}();");
+                sb.AppendLine($"            int _consumed_{name} = global::BitSerializer.BitSerializerDefaults.{deserializeMethod}Generic(ref _elem, {srcSpan}, {bitIndexVar}, {ctxArg});");
+            }
+
+            sb.AppendLine($"            if (_consumed_{name} <= 0)");
+            EmitFail(sb, tryIntoMode, FailKind.InvalidData, $"$\"Element at offset {{{bitIndexVar}}} in '{name}' reported 0 consumed bits; byte-length budget loop cannot advance (element type may be zero-sized or its Deserialize returned a non-positive value).\"", "                ");
+            sb.AppendLine($"            if ({bitIndexVar} + _consumed_{name} > _endBit_{name})");
+            EmitFail(sb, tryIntoMode, FailKind.InvalidData, $"$\"Element at offset {{{bitIndexVar}}} in '{name}' overruns the {{_budgetBytes_{name}}}-byte budget.\"", "                ");
+            sb.AppendLine($"            {bitIndexVar} += _consumed_{name};");
+
+            if (tryIntoMode)
+            {
+                string indexExpr = isArray ? $"_arrayIndex_{name}" : $"_listIndex_{name}";
+                sb.AppendLine($"            if (!typeof({elemTypeFullName}).IsValueType)");
+                sb.AppendLine($"                {indexExpr}++;");
+                sb.AppendLine("            else");
+                sb.AppendLine("            {");
+                if (isArray)
+                {
+                    sb.AppendLine($"                if (_arrayIndex_{name} >= {memberAccess}.Length)");
+                    EmitFail(sb, true, FailKind.Capacity, "\"\"", "                    ", name, $"_arrayIndex_{name} + 1");
+                    sb.AppendLine($"                {memberAccess}[_arrayIndex_{name}++] = _elem;");
+                }
+                else
+                {
+                    sb.AppendLine($"                if ({memberAccess}.Count >= {memberAccess}.Capacity)");
+                    EmitFail(sb, true, FailKind.Capacity, "\"\"", "                    ", name, $"{memberAccess}.Count + 1");
+                    sb.AppendLine($"                {memberAccess}.Add(_elem);");
+                }
+                sb.AppendLine("            }");
+            }
+            else if (isArray)
+                sb.AppendLine($"            {collector}.Add(_elem);");
+            else
+                sb.AppendLine($"            {memberAccess}.Add(_elem);");
+        }
+        else if (manualElem)
         {
             if (tryIntoMode && field.ListElementIsReferenceType)
             {
@@ -1036,10 +1196,6 @@ internal static class DeserializerEmitter
                 sb.AppendLine($"            global::BitSerializer.IBitSerializable _elem = (global::BitSerializer.IBitSerializable){accessExpr};");
                 sb.AppendLine("            if (_elem == null)");
                 EmitFail(sb, true, FailKind.Capacity, "\"\"", "                ", name, $"{indexExpr} + 1");
-            }
-            else if (field.ListElementIsTypeParameter)
-            {
-                sb.AppendLine($"            global::BitSerializer.IBitSerializable _elem = ({elemTypeFullName})global::System.Activator.CreateInstance(typeof({elemTypeFullName}))!;");
             }
             else
             {
@@ -1171,7 +1327,7 @@ internal static class DeserializerEmitter
         sb.AppendLine($"        if ({bitIndexVar} != _endBit_{name})");
         EmitFail(sb, tryIntoMode, FailKind.InvalidData, $"$\"Byte-length budget for '{name}' left {{_endBit_{name} - {bitIndexVar}}} bit(s) of unread data.\"", "            ");
 
-        if (tryIntoMode && (isArray || field.ListElementIsReferenceType))
+        if (tryIntoMode && (isArray || field.ListElementIsReferenceType || field.ListElementIsTypeParameter))
         {
             string countExpr = isArray ? $"_arrayIndex_{name}" : $"_listIndex_{name}";
             EmitCollectionFinalization(sb, field, memberAccess, countExpr, true);
@@ -1204,9 +1360,10 @@ internal static class DeserializerEmitter
             sb.AppendLine($"        int {bitIndexVar} = _crStart_{name};");
             sb.AppendLine($"        for (int _i = 0; _i < _crCount_{name}; _i++)");
             sb.AppendLine("        {");
+            string crRead = BuildListElementBitRead(field, helper, srcSpan, bitIndexVar);
             sb.AppendLine(field.IsArray
-                ? $"            {memberAccess}[_i] = {helper}.ValueLength<{elemTypeFullName}>({srcSpan}, {bitIndexVar}, {elemBits});"
-                : $"            {memberAccess}.Add({helper}.ValueLength<{elemTypeFullName}>({srcSpan}, {bitIndexVar}, {elemBits}));");
+                ? $"            {memberAccess}[_i] = {crRead};"
+                : $"            {memberAccess}.Add({crRead});");
             sb.AppendLine($"            {bitIndexVar} += {elemBits};");
             sb.AppendLine("        }");
             EmitCollectionFinalization(sb, field, memberAccess, $"_crCount_{name}", tryIntoMode);
@@ -1222,7 +1379,7 @@ internal static class DeserializerEmitter
             if (!field.IsArray)
                 sb.AppendLine($"        for (int _i = 0; _i < {field.FixedCount.Value}; _i++) {memberAccess}.Add(default({elemTypeFullName}));");
             sb.AppendLine($"        for (int _i = 0; _i < _pfsAvailElems_{name}; _i++)");
-            sb.AppendLine($"            {memberAccess}[_i] = {helper}.ValueLength<{elemTypeFullName}>({srcSpan}, {bitOffsetExpr} + _i * {elemBits}, {elemBits});");
+            sb.AppendLine($"            {memberAccess}[_i] = {BuildListElementBitRead(field, helper, srcSpan, $"{bitOffsetExpr} + _i * {elemBits}")};");
             sb.AppendLine($"        int {bitIndexVar} = {bitOffsetExpr} + {field.FixedCount.Value * elemBits};");
             EmitCollectionFinalization(sb, field, memberAccess, field.FixedCount.Value.ToString(), tryIntoMode);
             return;
@@ -1249,7 +1406,38 @@ internal static class DeserializerEmitter
         }
         sb.AppendLine($"        for (int _i = 0; _i < {countExpr}; _i++)");
         sb.AppendLine("        {");
-        if (field.ListElementIsManualBitSerializable)
+        if (field.ListElementIsTypeParameter)
+        {
+            bool fixedStride = field.FixedCount.HasValue && elemBits > 0;
+            if (tryIntoMode)
+            {
+                sb.AppendLine($"            {elemTypeFullName} _elem;");
+                sb.AppendLine($"            if (!typeof({elemTypeFullName}).IsValueType)");
+                sb.AppendLine("            {");
+                sb.AppendLine($"                _elem = {memberAccess}[_i];");
+                sb.AppendLine("                if (_elem == null)");
+                EmitFail(sb, true, FailKind.Capacity, "\"\"", "                    ", name, "_i + 1");
+                sb.AppendLine("            }");
+                sb.AppendLine("            else");
+                sb.AppendLine("            {");
+                sb.AppendLine($"                _elem = new {elemTypeFullName}();");
+                sb.AppendLine("            }");
+                sb.AppendLine($"            var _st_{name} = global::BitSerializer.BitSerializerDefaults.TryDeserialize{bitOrder}IntoGeneric(ref _elem, {srcSpan}, {bitIndexVar}, {ctxArg}, reuseOnly, out int _eBits_{name});");
+                sb.AppendLine($"            if (_st_{name} != global::System.Buffers.OperationStatus.Done) {{ bitsConsumed = 0; return _st_{name}; }}");
+                sb.AppendLine(fixedStride ? $"            {bitIndexVar} += {elemBits};" : $"            {bitIndexVar} += _eBits_{name};");
+                sb.AppendLine($"            if (typeof({elemTypeFullName}).IsValueType)");
+                sb.AppendLine(field.IsArray ? $"                {memberAccess}[_i] = _elem;" : $"                {memberAccess}.Add(_elem);");
+            }
+            else
+            {
+                sb.AppendLine($"            {elemTypeFullName} _elem = new {elemTypeFullName}();");
+                sb.AppendLine(fixedStride
+                    ? $"            global::BitSerializer.BitSerializerDefaults.{deserializeMethod}Generic(ref _elem, {srcSpan}, {bitIndexVar}, {ctxArg}); {bitIndexVar} += {elemBits};"
+                    : $"            {bitIndexVar} += global::BitSerializer.BitSerializerDefaults.{deserializeMethod}Generic(ref _elem, {srcSpan}, {bitIndexVar}, {ctxArg});");
+                sb.AppendLine(field.IsArray ? $"            {memberAccess}[_i] = _elem;" : $"            {memberAccess}.Add(_elem);");
+            }
+        }
+        else if (field.ListElementIsManualBitSerializable)
         {
             EmitManualElementCreationAligned(sb, field, memberAccess, elemTypeFullName, tryIntoMode);
             if (hasCtx) EmitDeserializeElementContextBefore(sb, "_elem", bitIndexVar, srcSpan);
@@ -1298,9 +1486,10 @@ internal static class DeserializerEmitter
         }
         else
         {
+            string elemRead = BuildListElementBitRead(field, helper, srcSpan, bitIndexVar);
             sb.AppendLine(field.IsArray
-                ? $"            {memberAccess}[_i] = {helper}.ValueLength<{elemTypeFullName}>({srcSpan}, {bitIndexVar}, {elemBits});"
-                : $"            {memberAccess}.Add({helper}.ValueLength<{elemTypeFullName}>({srcSpan}, {bitIndexVar}, {elemBits}));");
+                ? $"            {memberAccess}[_i] = {elemRead};"
+                : $"            {memberAccess}.Add({elemRead});");
             sb.AppendLine($"            {bitIndexVar} += {elemBits};");
         }
         sb.AppendLine("        }");
@@ -1322,6 +1511,20 @@ internal static class DeserializerEmitter
         {
             sb.AppendLine($"        if ({memberAccess} == null || {memberAccess}.Length < {countExpr})");
             EmitFail(sb, true, FailKind.Capacity, "\"\"", "            ", field.MemberName, countExpr, "\"has insufficient array length\"");
+        }
+        else if (field.ListElementIsTypeParameter)
+        {
+            sb.AppendLine($"        if (!typeof({elementType}).IsValueType)");
+            sb.AppendLine("        {");
+            sb.AppendLine($"            if ({memberAccess} == null || {memberAccess}.Count < {countExpr})");
+            EmitFail(sb, true, FailKind.Capacity, "\"\"", "                ", field.MemberName, countExpr);
+            sb.AppendLine("        }");
+            sb.AppendLine("        else");
+            sb.AppendLine("        {");
+            sb.AppendLine($"            if ({memberAccess} == null || {memberAccess}.Capacity < {countExpr})");
+            EmitFail(sb, true, FailKind.Capacity, "\"\"", "                ", field.MemberName, countExpr);
+            sb.AppendLine($"            {memberAccess}.Clear();");
+            sb.AppendLine("        }");
         }
         else
         {
@@ -1356,10 +1559,6 @@ internal static class DeserializerEmitter
             sb.AppendLine("            if (_elem == null)");
             EmitFail(sb, true, FailKind.Capacity, "\"\"", "                ", field.MemberName, "_i + 1");
         }
-        else if (field.ListElementIsTypeParameter)
-        {
-            sb.AppendLine($"            global::BitSerializer.IBitSerializable _elem = ({elementType})global::System.Activator.CreateInstance(typeof({elementType}))!;");
-        }
         else
         {
             sb.AppendLine($"            global::BitSerializer.IBitSerializable _elem = new {elementType}();");
@@ -1374,67 +1573,49 @@ internal static class DeserializerEmitter
         var name = field.MemberName;
         fieldEndVar = $"_bitIndex_{name}";
         var deserializeMethod = $"Deserialize{bitOrder}";
-
-        if (tryIntoMode)
-        {
-            if (field.NestedIsReferenceType && !(field.RelationKind == 1 && field.RelatedMemberName != null))
-            {
-                sb.AppendLine($"        if ({memberAccess} == null)");
-                EmitFail(sb, true, FailKind.Capacity, "\"\"", "            ", name, "1");
-            }
-        }
-        else
-        {
-            sb.AppendLine($"        {memberAccess} = ({field.MemberTypeName})global::System.Activator.CreateInstance(typeof({field.MemberTypeName}))!;");
-        }
+        var localVar = $"_tp_{name}";
 
         if (field.RelationKind == 1 && field.RelatedMemberName != null)
         {
             EmitNestedByteLengthSetupAligned(sb, field, srcSpan, bitOffsetExpr, emittedWireLocals, tryIntoMode);
             sb.AppendLine($"        int _ncons_{name} = 0;");
-            if (field.NestedIsReferenceType)
+            sb.AppendLine($"        if (_nbudgetBytes_{name} == 0) {{ {memberAccess} = default!; }}");
+            sb.AppendLine("        else");
+            sb.AppendLine("        {");
+            if (tryIntoMode)
             {
-                sb.AppendLine($"        if (_nbudgetBytes_{name} == 0) {{ {memberAccess} = null; }}");
-                sb.AppendLine("        else");
-                sb.AppendLine("        {");
-                if (tryIntoMode)
-                {
-                    sb.AppendLine($"            if ({memberAccess} == null)");
-                    EmitFail(sb, true, FailKind.Capacity, "\"\"", "                ", name, "1");
-                    sb.AppendLine($"            var _st_{name} = ((global::BitSerializer.IBitSerializable){memberAccess}).TryDeserialize{bitOrder}Into({srcSpan}, {bitOffsetExpr}, context, reuseOnly, out _ncons_{name});");
-                    sb.AppendLine($"            if (_st_{name} != global::System.Buffers.OperationStatus.Done) {{ bitsConsumed = 0; return _st_{name}; }}");
-                }
-                else
-                {
-                    sb.AppendLine($"            _ncons_{name} = ((global::BitSerializer.IBitSerializable){memberAccess}).{deserializeMethod}({srcSpan}, {bitOffsetExpr}, context);");
-                }
-                sb.AppendLine("        }");
+                sb.AppendLine($"            if (!typeof({field.MemberTypeName}).IsValueType && {memberAccess} == null)");
+                EmitFail(sb, true, FailKind.Capacity, "\"\"", "                ", name, "1");
+                sb.AppendLine($"            {field.MemberTypeName} {localVar} = {memberAccess}!;");
+                sb.AppendLine($"            var _st_{name} = global::BitSerializer.BitSerializerDefaults.TryDeserialize{bitOrder}IntoGeneric(ref {localVar}, {srcSpan}, {bitOffsetExpr}, context, reuseOnly, out _ncons_{name});");
+                sb.AppendLine($"            if (_st_{name} != global::System.Buffers.OperationStatus.Done) {{ bitsConsumed = 0; return _st_{name}; }}");
             }
             else
             {
-                if (tryIntoMode)
-                {
-                    sb.AppendLine($"        var _st_{name} = ((global::BitSerializer.IBitSerializable){memberAccess}).TryDeserialize{bitOrder}Into({srcSpan}, {bitOffsetExpr}, context, reuseOnly, out _ncons_{name});");
-                    sb.AppendLine($"        if (_st_{name} != global::System.Buffers.OperationStatus.Done) {{ bitsConsumed = 0; return _st_{name}; }}");
-                }
-                else
-                {
-                    sb.AppendLine($"        _ncons_{name} = ((global::BitSerializer.IBitSerializable){memberAccess}).{deserializeMethod}({srcSpan}, {bitOffsetExpr}, context);");
-                }
+                sb.AppendLine($"            {field.MemberTypeName} {localVar} = new {field.MemberTypeName}();");
+                sb.AppendLine($"            _ncons_{name} = global::BitSerializer.BitSerializerDefaults.{deserializeMethod}Generic(ref {localVar}, {srcSpan}, {bitOffsetExpr}, context);");
             }
+            sb.AppendLine($"            {memberAccess} = {localVar};");
+            sb.AppendLine("        }");
             EmitNestedByteLengthVerifyAligned(sb, field, fieldEndVar, bitOffsetExpr, tryIntoMode);
         }
         else
         {
             if (tryIntoMode)
             {
-                sb.AppendLine($"        var _st_{name} = ((global::BitSerializer.IBitSerializable){memberAccess}).TryDeserialize{bitOrder}Into({srcSpan}, {bitOffsetExpr}, context, reuseOnly, out int _tpBits_{name});");
+                sb.AppendLine($"        if (!typeof({field.MemberTypeName}).IsValueType && {memberAccess} == null)");
+                EmitFail(sb, true, FailKind.Capacity, "\"\"", "            ", name, "1");
+                sb.AppendLine($"        {field.MemberTypeName} {localVar} = {memberAccess}!;");
+                sb.AppendLine($"        var _st_{name} = global::BitSerializer.BitSerializerDefaults.TryDeserialize{bitOrder}IntoGeneric(ref {localVar}, {srcSpan}, {bitOffsetExpr}, context, reuseOnly, out int _tpBits_{name});");
                 sb.AppendLine($"        if (_st_{name} != global::System.Buffers.OperationStatus.Done) {{ bitsConsumed = 0; return _st_{name}; }}");
+                sb.AppendLine($"        {memberAccess} = {localVar};");
                 sb.AppendLine($"        int {fieldEndVar} = {bitOffsetExpr} + _tpBits_{name};");
             }
             else
             {
-                sb.AppendLine($"        int {fieldEndVar} = {bitOffsetExpr} + ((global::BitSerializer.IBitSerializable){memberAccess}).{deserializeMethod}({srcSpan}, {bitOffsetExpr}, context);");
+                sb.AppendLine($"        {field.MemberTypeName} {localVar} = new {field.MemberTypeName}();");
+                sb.AppendLine($"        int {fieldEndVar} = {bitOffsetExpr} + global::BitSerializer.BitSerializerDefaults.{deserializeMethod}Generic(ref {localVar}, {srcSpan}, {bitOffsetExpr}, context);");
+                sb.AppendLine($"        {memberAccess} = {localVar};");
             }
         }
     }
@@ -1551,7 +1732,13 @@ internal static class DeserializerEmitter
         }
 
         // Generated [BitSerialize] nested type!
-        if (tryIntoMode && field.NestedIsReferenceType && !(field.RelationKind == 1 && field.RelatedMemberName != null))
+        string targetExpr = memberAccess;
+        if (!field.NestedIsReferenceType)
+        {
+            targetExpr = $"_nval_{name}";
+            sb.AppendLine($"        var {targetExpr} = {(tryIntoMode ? memberAccess : $"new {field.MemberTypeFullName}()")};");
+        }
+        else if (tryIntoMode && !(field.RelationKind == 1 && field.RelatedMemberName != null))
         {
             sb.AppendLine($"        if ({memberAccess} == null)");
             sb.AppendLine("        {");
@@ -1565,7 +1752,7 @@ internal static class DeserializerEmitter
         }
 
         string nCtxArg = "context";
-        string ibsExpr = $"(global::BitSerializer.IBitSerializable){memberAccess}";
+        string ibsExpr = $"(global::BitSerializer.IBitSerializable){targetExpr}";
         bool nestedByteLengthWithContext = field.NestedHasOwnContext && field.RelationKind == 1 && field.RelatedMemberName != null;
         if (nestedByteLengthWithContext)
             nCtxArg = $"_nestedCtx_{name}";
@@ -1600,14 +1787,23 @@ internal static class DeserializerEmitter
                     sb.AppendLine($"            var _nestedCtx_{name} = ({ibsExpr}).DeserializeContext();");
                     sb.AppendLine($"            ({ibsExpr}).BeforeDeserialize(_nestedCtx_{name}, {srcSpan}.Slice(_nestedByteOff_{name}));");
                 }
-                EmitNestedGeneratedCall(sb, memberAccess, alignedMethod, deserializeMethod, bitOrder, srcSpan, bitOffsetExpr, byteOffsetExpr, nCtxArg, $"_ncons_{name}", tryIntoMode, "            ");
+                EmitNestedGeneratedCall(sb, targetExpr, alignedMethod, deserializeMethod, bitOrder, srcSpan, bitOffsetExpr, byteOffsetExpr, nCtxArg, $"_ncons_{name}", tryIntoMode, "            ");
                 if (nestedByteLengthWithContext)
                     sb.AppendLine($"            ({ibsExpr}).AfterDeserialize(_nestedCtx_{name}, {srcSpan}.Slice(_nestedByteOff_{name}));");
                 sb.AppendLine("        }");
             }
             else
             {
-                EmitNestedGeneratedCall(sb, memberAccess, alignedMethod, deserializeMethod, bitOrder, srcSpan, bitOffsetExpr, byteOffsetExpr, nCtxArg, $"_ncons_{name}", tryIntoMode, "        ");
+                if (nestedByteLengthWithContext)
+                {
+                    string sliceOff = byteOffsetExpr ?? $"(({bitOffsetExpr}) >> 3)";
+                    sb.AppendLine($"        int _nestedByteOff_{name} = {sliceOff};");
+                    sb.AppendLine($"        var _nestedCtx_{name} = ({ibsExpr}).DeserializeContext();");
+                    sb.AppendLine($"        ({ibsExpr}).BeforeDeserialize(_nestedCtx_{name}, {srcSpan}.Slice(_nestedByteOff_{name}));");
+                }
+                EmitNestedGeneratedCall(sb, targetExpr, alignedMethod, deserializeMethod, bitOrder, srcSpan, bitOffsetExpr, byteOffsetExpr, nCtxArg, $"_ncons_{name}", tryIntoMode, "        ");
+                if (nestedByteLengthWithContext)
+                    sb.AppendLine($"        ({ibsExpr}).AfterDeserialize(_nestedCtx_{name}, {srcSpan}.Slice(_nestedByteOff_{name}));");
             }
             EmitNestedByteLengthVerifyAligned(sb, field, fieldEndVar, bitOffsetExpr, tryIntoMode);
         }
@@ -1616,16 +1812,19 @@ internal static class DeserializerEmitter
             fieldEndVar = $"_bitIndex_{name}";
             if (tryIntoMode)
                 sb.AppendLine($"        int _nBits_{name};");
-            EmitNestedGeneratedCall(sb, memberAccess, alignedMethod, deserializeMethod, bitOrder, srcSpan, bitOffsetExpr, byteOffsetExpr, nCtxArg, tryIntoMode ? $"_nBits_{name}" : $"int _nBits_{name}", tryIntoMode, "        ");
+            EmitNestedGeneratedCall(sb, targetExpr, alignedMethod, deserializeMethod, bitOrder, srcSpan, bitOffsetExpr, byteOffsetExpr, nCtxArg, tryIntoMode ? $"_nBits_{name}" : $"int _nBits_{name}", tryIntoMode, "        ");
             sb.AppendLine($"        int {fieldEndVar} = {bitOffsetExpr} + _nBits_{name};");
         }
         else
         {
-            EmitNestedGeneratedCall(sb, memberAccess, alignedMethod, deserializeMethod, bitOrder, srcSpan, bitOffsetExpr, byteOffsetExpr, nCtxArg, null, tryIntoMode, "        ");
+            EmitNestedGeneratedCall(sb, targetExpr, alignedMethod, deserializeMethod, bitOrder, srcSpan, bitOffsetExpr, byteOffsetExpr, nCtxArg, null, tryIntoMode, "        ");
         }
 
         if (field.NestedHasOwnContext && !nestedByteLengthWithContext)
             sb.AppendLine($"        ({ibsExpr}).AfterDeserialize(_nestedCtx_{name}, {srcSpan}.Slice(_nestedByteOff_{name}));");
+
+        if (!field.NestedIsReferenceType)
+            sb.AppendLine($"        {memberAccess} = {targetExpr};");
     }
 
     private static void EmitNestedGeneratedCall(
@@ -1800,7 +1999,7 @@ internal static class DeserializerEmitter
         }
         sb.AppendLine($"        if ((uint){offVar} > (uint){srcSpan}.Length)");
         EmitFail(sb, tryIntoMode, FailKind.NeedMoreData, $"\"Terminated string '{name}' starts beyond the available data.\"", "            ");
-        sb.AppendLine($"        int _strTerminator_{name} = {srcSpan}.Slice({offVar}).IndexOf((byte)0);");
+        sb.AppendLine($"        int _strTerminator_{name} = global::System.MemoryExtensions.IndexOf({srcSpan}.Slice({offVar}), (byte)0);");
         sb.AppendLine($"        if (_strTerminator_{name} < 0)");
         EmitFail(sb, tryIntoMode, FailKind.NeedMoreData, $"\"Terminated string '{name}' has no terminator.\"", "            ");
         sb.AppendLine($"        {memberAccess} = global::BitSerializer.BitStringHelper.Decode({srcSpan}.Slice({offVar}, _strTerminator_{name}), {GetBitStringEncodingExpression(field.StringEncodingName)});");
@@ -1997,32 +2196,46 @@ internal static class DeserializerEmitter
             }
             else if (field.IsTypeParameter)
             {
-                if (reuseExisting)
-                {
-                    if (field.NestedIsReferenceType && !(field.RelationKind == 1 && field.RelatedMemberName != null))
-                    {
-                        sb.AppendLine($"        if ({memberAccess} == null)");
-                        sb.AppendLine($"            global::BitSerializer.BitThrowHelper.ThrowCapacity(\"{field.MemberName}\", 1);");
-                    }
-                }
-                else
-                {
-                    sb.AppendLine($"        {memberAccess} = ({field.MemberTypeName})global::System.Activator.CreateInstance(typeof({field.MemberTypeName}))!;");
-                }
-                fieldEndVar = $"_bitIndex_{field.MemberName}";
+                var name = field.MemberName;
+                var localVar = $"_tp_{name}";
+                fieldEndVar = $"_bitIndex_{name}";
                 if (field.RelationKind == 1 && field.RelatedMemberName != null)
                 {
-                    string typeParamCall = reuseExisting
-                        ? $"((global::BitSerializer.IBitSerializable){memberAccess}).{deserializeMethod}Into(bytes, {offsetExpr}, context, reuseOnly)"
-                        : $"((global::BitSerializer.IBitSerializable){memberAccess}).{deserializeMethod}(bytes, {offsetExpr}, context)";
-                    EmitNestedByteLengthRead(sb, field, helper, memberAccess, fieldEndVar, offsetExpr, deserializeMethod, typeParamCall, emittedWireLocals, reuseExisting);
+                    EmitNestedByteLengthSetup(sb, field, offsetExpr, emittedWireLocals);
+                    sb.AppendLine($"        int _ncons_{name} = 0;");
+                    sb.AppendLine($"        if (_nbudgetBytes_{name} == 0) {{ {memberAccess} = default!; }}");
+                    sb.AppendLine("        else");
+                    sb.AppendLine("        {");
+                    if (reuseExisting)
+                    {
+                        sb.AppendLine($"            if (!typeof({field.MemberTypeName}).IsValueType && {memberAccess} == null) global::BitSerializer.BitThrowHelper.ThrowCapacity(\"{name}\", 1);");
+                        sb.AppendLine($"            {field.MemberTypeName} {localVar} = {memberAccess}!;");
+                        sb.AppendLine($"            _ncons_{name} = global::BitSerializer.BitSerializerDefaults.{deserializeMethod}IntoGeneric(ref {localVar}, bytes, {offsetExpr}, context, reuseOnly);");
+                    }
+                    else
+                    {
+                        sb.AppendLine($"            {field.MemberTypeName} {localVar} = new {field.MemberTypeName}();");
+                        sb.AppendLine($"            _ncons_{name} = global::BitSerializer.BitSerializerDefaults.{deserializeMethod}Generic(ref {localVar}, bytes, {offsetExpr}, context);");
+                    }
+                    sb.AppendLine($"            {memberAccess} = {localVar};");
+                    sb.AppendLine("        }");
+                    EmitNestedByteLengthVerify(sb, field, fieldEndVar, offsetExpr);
                 }
                 else
                 {
-                    string call = reuseExisting
-                        ? $"((global::BitSerializer.IBitSerializable){memberAccess}).{deserializeMethod}Into(bytes, {offsetExpr}, context, reuseOnly)"
-                        : $"((global::BitSerializer.IBitSerializable){memberAccess}).{deserializeMethod}(bytes, {offsetExpr}, context)";
-                    sb.AppendLine($"        int {fieldEndVar} = {offsetExpr} + {call};");
+                    if (reuseExisting)
+                    {
+                        sb.AppendLine($"        if (!typeof({field.MemberTypeName}).IsValueType && {memberAccess} == null)");
+                        sb.AppendLine($"            global::BitSerializer.BitThrowHelper.ThrowCapacity(\"{name}\", 1);");
+                        sb.AppendLine($"        {field.MemberTypeName} {localVar} = {memberAccess}!;");
+                        sb.AppendLine($"        int {fieldEndVar} = {offsetExpr} + global::BitSerializer.BitSerializerDefaults.{deserializeMethod}IntoGeneric(ref {localVar}, bytes, {offsetExpr}, context, reuseOnly);");
+                    }
+                    else
+                    {
+                        sb.AppendLine($"        {field.MemberTypeName} {localVar} = new {field.MemberTypeName}();");
+                        sb.AppendLine($"        int {fieldEndVar} = {offsetExpr} + global::BitSerializer.BitSerializerDefaults.{deserializeMethod}Generic(ref {localVar}, bytes, {offsetExpr}, context);");
+                    }
+                    sb.AppendLine($"        {memberAccess} = {localVar};");
                 }
                 EmitDeserializeConverter(sb, field, memberAccess);
             }
@@ -2082,7 +2295,13 @@ internal static class DeserializerEmitter
                 }
                 else
                 {
-                    if (reuseExisting && field.NestedIsReferenceType && !(field.RelationKind == 1 && field.RelatedMemberName != null))
+                    string targetExpr = memberAccess;
+                    if (!field.NestedIsReferenceType)
+                    {
+                        targetExpr = $"_nval_{field.MemberName}";
+                        sb.AppendLine($"        var {targetExpr} = {(reuseExisting ? memberAccess : $"new {field.MemberTypeFullName}()")};");
+                    }
+                    else if (reuseExisting && !(field.RelationKind == 1 && field.RelatedMemberName != null))
                     {
                         sb.AppendLine($"        if ({memberAccess} == null)");
                         sb.AppendLine("        {");
@@ -2095,7 +2314,7 @@ internal static class DeserializerEmitter
                         sb.AppendLine($"        {memberAccess} = new {field.MemberTypeFullName}();");
                     }
                     string ctxArg = "context";
-                    string ibsExpr = $"(global::BitSerializer.IBitSerializable){memberAccess}";
+                    string ibsExpr = $"(global::BitSerializer.IBitSerializable){targetExpr}";
                     bool nestedByteLengthWithContext = field.NestedHasOwnContext
                         && field.RelationKind == 1 && field.RelatedMemberName != null;
                     if (nestedByteLengthWithContext)
@@ -2108,13 +2327,13 @@ internal static class DeserializerEmitter
                         ctxArg = $"_nestedCtx_{field.MemberName}";
                     }
                     string callExpr = reuseExisting
-                        ? $"{memberAccess}.{deserializeMethod}Into(bytes, {offsetExpr}, {ctxArg}, reuseOnly)"
-                        : $"{memberAccess}.{deserializeMethod}(bytes, {offsetExpr}, {ctxArg})";
+                        ? $"{targetExpr}.{deserializeMethod}Into(bytes, {offsetExpr}, {ctxArg}, reuseOnly)"
+                        : $"{targetExpr}.{deserializeMethod}(bytes, {offsetExpr}, {ctxArg})";
 
                     if (field.RelationKind == 1 && field.RelatedMemberName != null)
                     {
                         fieldEndVar = $"_bitIndex_{field.MemberName}";
-                        EmitNestedByteLengthRead(sb, field, helper, memberAccess, fieldEndVar, offsetExpr, deserializeMethod, callExpr, emittedWireLocals, reuseExisting, nestedByteLengthWithContext);
+                        EmitNestedByteLengthRead(sb, field, helper, targetExpr, fieldEndVar, offsetExpr, deserializeMethod, callExpr, emittedWireLocals, reuseExisting, nestedByteLengthWithContext);
                     }
                     else if (usesRuntimeBitLength)
                     {
@@ -2128,6 +2347,10 @@ internal static class DeserializerEmitter
                     if (field.NestedHasOwnContext && !nestedByteLengthWithContext)
                     {
                         sb.AppendLine($"        ({ibsExpr}).AfterDeserialize(_nestedCtx_{field.MemberName}, bytes.Slice(_nestedBitOff_{field.MemberName} >> 3));");
+                    }
+                    if (!field.NestedIsReferenceType)
+                    {
+                        sb.AppendLine($"        {memberAccess} = {targetExpr};");
                     }
                 }
                 EmitDeserializeConverter(sb, field, memberAccess);
@@ -2250,6 +2473,20 @@ internal static class DeserializerEmitter
         if (field.HasConstantValue)
         {
             string name = field.MemberName;
+            if (field.IsBool)
+            {
+                string expectedBool = field.ConstantValue != 0 ? "true" : "false";
+                sb.AppendLine($"        bool _fixedVal_{name} = {BuildPrimitiveRead(field, helper, "bool", offsetExpr)};");
+                if (field.ConstantValueVerify)
+                {
+                    sb.AppendLine($"        if (_fixedVal_{name} != {expectedBool})");
+                    sb.AppendLine($"            global::BitSerializer.BitThrowHelper.ThrowInvalidData($\"Field '{name}' expected pinned constant {expectedBool} but read {{_fixedVal_{name}}}\");");
+                }
+                sb.AppendLine($"        {memberAccess} = _fixedVal_{name};");
+                if (cacheWire)
+                    sb.AppendLine($"        var {wireLocal} = _fixedVal_{name};");
+                return;
+            }
             string expected = $"unchecked(({typeName}){field.ConstantValue}L)";
             sb.AppendLine($"        {typeName} _fixedVal_{name} = {BuildPrimitiveRead(field, helper, typeName, offsetExpr)};");
             if (field.ConstantValueVerify)
@@ -2364,9 +2601,10 @@ internal static class DeserializerEmitter
             sb.AppendLine($"        int {bitIndexVar} = _crStart_{field.MemberName};");
             sb.AppendLine($"        for (int _i = 0; _i < _crCount_{field.MemberName}; _i++)");
             sb.AppendLine("        {");
+            string crRead = BuildListElementBitRead(field, helper, "bytes", bitIndexVar);
             sb.AppendLine(field.IsArray
-                ? $"            {memberAccess}[_i] = {helper}.ValueLength<{elemTypeFullName}>(bytes, {bitIndexVar}, {elemBits});"
-                : $"            {memberAccess}.Add({helper}.ValueLength<{elemTypeFullName}>(bytes, {bitIndexVar}, {elemBits}));");
+                ? $"            {memberAccess}[_i] = {crRead};"
+                : $"            {memberAccess}.Add({crRead});");
             sb.AppendLine($"            {bitIndexVar} += {elemBits};");
             sb.AppendLine("        }");
             EmitCollectionFinalization(sb, field, memberAccess, $"_crCount_{field.MemberName}", reuseExisting);
@@ -2382,13 +2620,61 @@ internal static class DeserializerEmitter
             if (!field.IsArray)
                 sb.AppendLine($"        for (int _i = 0; _i < {field.FixedCount.Value}; _i++) {memberAccess}.Add(default({elemTypeFullName}));");
             sb.AppendLine($"        for (int _i = 0; _i < _pfsAvailElems_{field.MemberName}; _i++)");
-            sb.AppendLine($"            {memberAccess}[_i] = {helper}.ValueLength<{elemTypeFullName}>(bytes, {offsetExpr} + _i * {elemBits}, {elemBits});");
+            sb.AppendLine($"            {memberAccess}[_i] = {BuildListElementBitRead(field, helper, "bytes", $"{offsetExpr} + _i * {elemBits}")};");
             sb.AppendLine($"        int {bitIndexVar} = {offsetExpr} + {field.FixedCount.Value * elemBits};");
             EmitCollectionFinalization(sb, field, memberAccess, field.FixedCount.Value.ToString(), reuseExisting);
             return;
         }
 
-        if (field.ListElementIsManualBitSerializable)
+        if (field.ListElementIsTypeParameter)
+        {
+            bool fixedStride = field.FixedCount.HasValue && elemBits > 0;
+            string countExpr;
+            if (field.FixedCount.HasValue)
+            {
+                countExpr = field.FixedCount.Value.ToString();
+                EmitCollectionPreparation(sb, field, memberAccess, elemTypeFullName, countExpr, reuseExisting);
+            }
+            else
+            {
+                countExpr = $"_listCount_{field.MemberName}";
+                sb.AppendLine($"        int {countExpr} = (int)({ReadFieldExpr(emittedWireLocals, field.RelatedMemberName!)});");
+                EmitCollectionPreparation(sb, field, memberAccess, elemTypeFullName, countExpr, reuseExisting);
+            }
+            if (!fixedStride)
+                sb.AppendLine($"        int {bitIndexVar} = {offsetExpr};");
+            sb.AppendLine($"        for (int _i = 0; _i < {countExpr}; _i++)");
+            sb.AppendLine("        {");
+            string posExpr = fixedStride ? $"{offsetExpr} + _i * {elemBits}" : bitIndexVar;
+            if (reuseExisting)
+            {
+                sb.AppendLine($"            {elemTypeFullName} _elem;");
+                sb.AppendLine($"            if (!typeof({elemTypeFullName}).IsValueType)");
+                sb.AppendLine("            {");
+                sb.AppendLine($"                _elem = {memberAccess}[_i];");
+                sb.AppendLine($"                if (_elem == null) global::BitSerializer.BitThrowHelper.ThrowCapacity(\"{field.MemberName}\", _i + 1, $\"contains a null reusable element at index {{_i}}\");");
+                sb.AppendLine("            }");
+                sb.AppendLine("            else");
+                sb.AppendLine("            {");
+                sb.AppendLine($"                _elem = new {elemTypeFullName}();");
+                sb.AppendLine("            }");
+                string call = $"global::BitSerializer.BitSerializerDefaults.{deserializeMethod}IntoGeneric(ref _elem, bytes, {posExpr}, {ctxArg}, reuseOnly)";
+                sb.AppendLine(fixedStride ? $"            {call};" : $"            {bitIndexVar} += {call};");
+                sb.AppendLine($"            if (typeof({elemTypeFullName}).IsValueType)");
+                sb.AppendLine(field.IsArray ? $"                {memberAccess}[_i] = _elem;" : $"                {memberAccess}.Add(_elem);");
+            }
+            else
+            {
+                sb.AppendLine($"            {elemTypeFullName} _elem = new {elemTypeFullName}();");
+                string call = $"global::BitSerializer.BitSerializerDefaults.{deserializeMethod}Generic(ref _elem, bytes, {posExpr}, {ctxArg})";
+                sb.AppendLine(fixedStride ? $"            {call};" : $"            {bitIndexVar} += {call};");
+                sb.AppendLine(field.IsArray ? $"            {memberAccess}[_i] = _elem;" : $"            {memberAccess}.Add(_elem);");
+            }
+            sb.AppendLine("        }");
+            if (fixedStride)
+                sb.AppendLine($"        int {bitIndexVar} = {offsetExpr} + {field.FixedCount!.Value * elemBits};");
+        }
+        else if (field.ListElementIsManualBitSerializable)
         {
             if (field.FixedCount.HasValue && elemBits > 0)
             {
@@ -2473,9 +2759,10 @@ internal static class DeserializerEmitter
                 }
                 else
                 {
+                    string elemRead = BuildListElementBitRead(field, helper, "bytes", $"{offsetExpr} + _i * {elemBits}");
                     sb.AppendLine(field.IsArray
-                        ? $"            {memberAccess}[_i] = {helper}.ValueLength<{elemTypeFullName}>(bytes, {offsetExpr} + _i * {elemBits}, {elemBits});"
-                        : $"            {memberAccess}.Add({helper}.ValueLength<{elemTypeFullName}>(bytes, {offsetExpr} + _i * {elemBits}, {elemBits}));");
+                        ? $"            {memberAccess}[_i] = {elemRead};"
+                        : $"            {memberAccess}.Add({elemRead});");
                 }
                 sb.AppendLine("        }");
                 sb.AppendLine($"        int {bitIndexVar} = {offsetExpr} + {field.FixedCount.Value * elemBits};");
@@ -2515,9 +2802,10 @@ internal static class DeserializerEmitter
             }
             else
             {
+                string elemRead = BuildListElementBitRead(field, helper, "bytes", bitIndexVar);
                 sb.AppendLine(field.IsArray
-                    ? $"            {memberAccess}[_i] = {helper}.ValueLength<{elemTypeFullName}>(bytes, {bitIndexVar}, {elemBits});"
-                    : $"            {memberAccess}.Add({helper}.ValueLength<{elemTypeFullName}>(bytes, {bitIndexVar}, {elemBits}));");
+                    ? $"            {memberAccess}[_i] = {elemRead};"
+                    : $"            {memberAccess}.Add({elemRead});");
                 sb.AppendLine($"            {bitIndexVar} += {elemBits};");
             }
             sb.AppendLine("        }");
@@ -2558,9 +2846,10 @@ internal static class DeserializerEmitter
             EmitCollectionPreparation(sb, field, memberAccess, elemTypeFullName, $"_elemCount_{name}", reuseExisting);
             sb.AppendLine($"        for (int _i = 0; _i < _elemCount_{name}; _i++)");
             sb.AppendLine("        {");
+            string elemRead = BuildListElementBitRead(field, helper, "bytes", bitIndexVar);
             sb.AppendLine(field.IsArray
-                ? $"            {memberAccess}[_i] = {helper}.ValueLength<{elemTypeFullName}>(bytes, {bitIndexVar}, {elemBits});"
-                : $"            {memberAccess}.Add({helper}.ValueLength<{elemTypeFullName}>(bytes, {bitIndexVar}, {elemBits}));");
+                ? $"            {memberAccess}[_i] = {elemRead};"
+                : $"            {memberAccess}.Add({elemRead});");
             sb.AppendLine($"            {bitIndexVar} += {elemBits};");
             sb.AppendLine("        }");
             EmitCollectionFinalization(sb, field, memberAccess, $"_elemCount_{name}", reuseExisting);
@@ -2583,6 +2872,12 @@ internal static class DeserializerEmitter
         {
             if (!reuseExisting)
                 sb.AppendLine($"        {memberAccess} = new global::System.Collections.Generic.List<{elemTypeFullName}>();");
+            else if (field.ListElementIsTypeParameter)
+            {
+                sb.AppendLine($"        if ({memberAccess} == null) global::BitSerializer.BitThrowHelper.ThrowCapacity(\"{name}\", 1);");
+                sb.AppendLine($"        int _listIndex_{name} = 0;");
+                sb.AppendLine($"        if (typeof({elemTypeFullName}).IsValueType) {memberAccess}.Clear();");
+            }
             else if (field.ListElementIsReferenceType)
             {
                 sb.AppendLine($"        if ({memberAccess} == null) global::BitSerializer.BitThrowHelper.ThrowCapacity(\"{name}\", 1);");
@@ -2595,7 +2890,61 @@ internal static class DeserializerEmitter
         sb.AppendLine($"        while ({bitIndexVar} < _endBit_{name})");
         sb.AppendLine("        {");
 
-        if (manualElem)
+        if (field.ListElementIsTypeParameter)
+        {
+            if (reuseExisting)
+            {
+                string indexExpr = isArray ? $"_arrayIndex_{name}" : $"_listIndex_{name}";
+                string lengthExpr = isArray ? $"{memberAccess}.Length" : $"{memberAccess}.Count";
+                string sizeReason = isArray ? "has insufficient array length" : "has insufficient list count";
+                sb.AppendLine($"            {elemTypeFullName} _elem;");
+                sb.AppendLine($"            if (!typeof({elemTypeFullName}).IsValueType)");
+                sb.AppendLine("            {");
+                sb.AppendLine($"                if ({indexExpr} >= {lengthExpr}) global::BitSerializer.BitThrowHelper.ThrowCapacity(\"{name}\", {indexExpr} + 1, \"{sizeReason}\");");
+                sb.AppendLine($"                _elem = {memberAccess}[{indexExpr}];");
+                sb.AppendLine($"                if (_elem == null) global::BitSerializer.BitThrowHelper.ThrowCapacity(\"{name}\", {indexExpr} + 1, $\"contains a null reusable element at index {{{indexExpr}}}\");");
+                sb.AppendLine("            }");
+                sb.AppendLine("            else");
+                sb.AppendLine("            {");
+                sb.AppendLine($"                _elem = new {elemTypeFullName}();");
+                sb.AppendLine("            }");
+                sb.AppendLine($"            int _consumed_{name} = global::BitSerializer.BitSerializerDefaults.{deserializeMethod}IntoGeneric(ref _elem, bytes, {bitIndexVar}, {ctxArg}, reuseOnly);");
+            }
+            else
+            {
+                sb.AppendLine($"            {elemTypeFullName} _elem = new {elemTypeFullName}();");
+                sb.AppendLine($"            int _consumed_{name} = global::BitSerializer.BitSerializerDefaults.{deserializeMethod}Generic(ref _elem, bytes, {bitIndexVar}, {ctxArg});");
+            }
+
+            sb.AppendLine($"            if (_consumed_{name} <= 0) global::BitSerializer.BitThrowHelper.ThrowInvalidData($\"Element at offset {{{bitIndexVar}}} in '{name}' reported 0 consumed bits; byte-length budget loop cannot advance (element type may be zero-sized or its Deserialize returned a non-positive value).\");");
+            sb.AppendLine($"            if ({bitIndexVar} + _consumed_{name} > _endBit_{name}) global::BitSerializer.BitThrowHelper.ThrowInvalidData($\"Element at offset {{{bitIndexVar}}} in '{name}' overruns the {{_budgetBytes_{name}}}-byte budget.\");");
+            sb.AppendLine($"            {bitIndexVar} += _consumed_{name};");
+
+            if (reuseExisting)
+            {
+                string indexExpr = isArray ? $"_arrayIndex_{name}" : $"_listIndex_{name}";
+                sb.AppendLine($"            if (!typeof({elemTypeFullName}).IsValueType)");
+                sb.AppendLine($"                {indexExpr}++;");
+                sb.AppendLine("            else");
+                sb.AppendLine("            {");
+                if (isArray)
+                {
+                    sb.AppendLine($"                if (_arrayIndex_{name} >= {memberAccess}.Length) global::BitSerializer.BitThrowHelper.ThrowCapacity(\"{name}\", _arrayIndex_{name} + 1, \"has insufficient array length\");");
+                    sb.AppendLine($"                {memberAccess}[_arrayIndex_{name}++] = _elem;");
+                }
+                else
+                {
+                    sb.AppendLine($"                if ({memberAccess}.Count >= {memberAccess}.Capacity) global::BitSerializer.BitThrowHelper.ThrowCapacity(\"{name}\", {memberAccess}.Count + 1, \"has insufficient list capacity\");");
+                    sb.AppendLine($"                {memberAccess}.Add(_elem);");
+                }
+                sb.AppendLine("            }");
+            }
+            else if (isArray)
+                sb.AppendLine($"            {collector}.Add(_elem);");
+            else
+                sb.AppendLine($"            {memberAccess}.Add(_elem);");
+        }
+        else if (manualElem)
         {
             if (reuseExisting && field.ListElementIsReferenceType)
             {
@@ -2606,8 +2955,6 @@ internal static class DeserializerEmitter
                 sb.AppendLine($"            global::BitSerializer.IBitSerializable _elem = (global::BitSerializer.IBitSerializable){memberAccess}[{indexExpr}];");
                 sb.AppendLine($"            if (_elem == null) global::BitSerializer.BitThrowHelper.ThrowCapacity(\"{name}\", {indexExpr} + 1, $\"contains a null reusable element at index {{{indexExpr}}}\");");
             }
-            else if (field.ListElementIsTypeParameter)
-                sb.AppendLine($"            global::BitSerializer.IBitSerializable _elem = ({elemTypeFullName})global::System.Activator.CreateInstance(typeof({elemTypeFullName}))!;");
             else
                 sb.AppendLine($"            global::BitSerializer.IBitSerializable _elem = new {elemTypeFullName}();");
 
@@ -2687,7 +3034,7 @@ internal static class DeserializerEmitter
         sb.AppendLine("        }");
         sb.AppendLine($"        if ({bitIndexVar} != _endBit_{name}) global::BitSerializer.BitThrowHelper.ThrowInvalidData($\"Byte-length budget for '{name}' left {{_endBit_{name} - {bitIndexVar}}} bit(s) of unread data.\");");
 
-        if (reuseExisting && (isArray || field.ListElementIsReferenceType))
+        if (reuseExisting && (isArray || field.ListElementIsReferenceType || field.ListElementIsTypeParameter))
         {
             string countExpr = isArray ? $"_arrayIndex_{name}" : $"_listIndex_{name}";
             EmitCollectionFinalization(sb, field, memberAccess, countExpr, true);
@@ -2697,17 +3044,51 @@ internal static class DeserializerEmitter
             sb.AppendLine($"        {memberAccess} = {collector}.ToArray();");
     }
 
+    private static string BuildListElementBitRead(BitFieldModel field, string helper, string srcSpan, string bitPosExpr)
+    {
+        int elemBits = field.ListElementBitLength;
+        if (field.ListElementIsBool)
+        {
+            string wireT = SerializerEmitter.GetBitWireTypeName(elemBits);
+            return $"({helper}.ValueLength<{wireT}>({srcSpan}, {bitPosExpr}, {elemBits}) != 0)";
+        }
+        if (field.ListElementIsFloatingPoint)
+        {
+            string unsignedT = SerializerEmitter.GetFloatUnsignedTypeName(field.ListElementTypeFullName!);
+            return SerializerEmitter.GetBitsToFloatExpr(field.ListElementTypeFullName!, $"{helper}.ValueLength<{unsignedT}>({srcSpan}, {bitPosExpr}, {elemBits})");
+        }
+        return $"{helper}.ValueLength<{field.ListElementTypeFullName}>({srcSpan}, {bitPosExpr}, {elemBits})";
+    }
+
     private static string BuildPrimitiveRead(BitFieldModel field, string helper, string typeName, string offsetExpr)
     {
+        if (typeName == "bool")
+        {
+            string wireT = SerializerEmitter.GetBitWireTypeName(field.BitLength);
+            return $"({BuildPrimitiveRead(field, helper, wireT, offsetExpr)} != 0)";
+        }
+
         string requiredEnd = $"({offsetExpr}) + {field.BitLength}";
         string insufficient = $"{requiredEnd} > bytes.Length * 8";
         string needMore = $"throw new global::BitSerializer.BitSerializationNeedMoreDataException(\"Field '{field.MemberName}' requires {field.BitLength} bits.\")";
+
+        if (SerializerEmitter.IsFloatingPointTypeName(typeName))
+        {
+            string unsignedT = SerializerEmitter.GetFloatUnsignedTypeName(typeName);
+            string bitRead = SerializerEmitter.GetBitsToFloatExpr(typeName, $"{helper}.ValueLength<{unsignedT}>(bytes, {offsetExpr}, {field.BitLength})");
+            if ((field.BitStartIndex & 7) != 0)
+                return $"({insufficient} ? {needMore} : {bitRead})";
+            string floatEndian = helper.Contains("LSB") ? "LittleEndian" : "BigEndian";
+            string binMethod = SerializerEmitter.GetFloatBinaryMethodName(typeName);
+            return $"({insufficient} ? {needMore} : ((({offsetExpr}) & 7) == 0 ? global::System.Buffers.Binary.BinaryPrimitives.Read{binMethod}{floatEndian}(bytes.Slice(({offsetExpr}) >> 3)) : {bitRead}))";
+        }
+
         if ((field.BitStartIndex & 7) != 0 || (field.BitLength != 8 && field.BitLength != 16 && field.BitLength != 32 && field.BitLength != 64))
             return $"({insufficient} ? {needMore} : {helper}.ValueLength<{typeName}>(bytes, {offsetExpr}, {field.BitLength}))";
 
         string byteOffset = $"({offsetExpr}) >> 3";
         if (field.BitLength == 8)
-            return $"({insufficient} ? {needMore} : ((({offsetExpr}) & 7) == 0 ? ({typeName})bytes[{byteOffset}] : {helper}.ValueLength<{typeName}>(bytes, {offsetExpr}, {field.BitLength})))";
+            return $"({insufficient} ? {needMore} : ((({offsetExpr}) & 7) == 0 ? unchecked(({typeName})bytes[{byteOffset}]) : {helper}.ValueLength<{typeName}>(bytes, {offsetExpr}, {field.BitLength})))";
 
         string endian = helper.Contains("LSB") ? "LittleEndian" : "BigEndian";
         string methodType = field.BitLength == 16 ? "UInt16" : field.BitLength == 32 ? "UInt32" : "UInt64";
@@ -2730,6 +3111,20 @@ internal static class DeserializerEmitter
             sb.AppendLine($"        if ({memberAccess} == null || {memberAccess}.Length < {countExpr})");
             sb.AppendLine($"            global::BitSerializer.BitThrowHelper.ThrowCapacity(\"{field.MemberName}\", {countExpr}, \"has insufficient array length\");");
         }
+        else if (field.ListElementIsTypeParameter)
+        {
+            sb.AppendLine($"        if (!typeof({elementType}).IsValueType)");
+            sb.AppendLine("        {");
+            sb.AppendLine($"            if ({memberAccess} == null || {memberAccess}.Count < {countExpr})");
+            sb.AppendLine($"                global::BitSerializer.BitThrowHelper.ThrowCapacity(\"{field.MemberName}\", {countExpr}, \"has insufficient list count\");");
+            sb.AppendLine("        }");
+            sb.AppendLine("        else");
+            sb.AppendLine("        {");
+            sb.AppendLine($"            if ({memberAccess} == null || {memberAccess}.Capacity < {countExpr})");
+            sb.AppendLine($"                global::BitSerializer.BitThrowHelper.ThrowCapacity(\"{field.MemberName}\", {countExpr}, \"has insufficient list capacity\");");
+            sb.AppendLine($"            {memberAccess}.Clear();");
+            sb.AppendLine("        }");
+        }
         else
         {
             string capacityProperty = field.ListElementIsNested && field.ListElementIsReferenceType ? "Count" : "Capacity";
@@ -2748,6 +3143,8 @@ internal static class DeserializerEmitter
 
         if (field.IsArray)
             sb.AppendLine($"        if ({memberAccess}.Length > {countExpr}) global::System.Array.Clear({memberAccess}, {countExpr}, {memberAccess}.Length - ({countExpr}));");
+        else if (field.ListElementIsTypeParameter)
+            sb.AppendLine($"        if (!typeof({field.ListElementTypeFullName}).IsValueType && {memberAccess}.Count > {countExpr}) {memberAccess}.RemoveRange({countExpr}, {memberAccess}.Count - ({countExpr}));");
         else if (field.ListElementIsReferenceType)
             sb.AppendLine($"        if ({memberAccess}.Count > {countExpr}) {memberAccess}.RemoveRange({countExpr}, {memberAccess}.Count - ({countExpr}));");
     }
@@ -2772,8 +3169,6 @@ internal static class DeserializerEmitter
             sb.AppendLine($"            global::BitSerializer.IBitSerializable _elem = (global::BitSerializer.IBitSerializable){memberAccess}[_i];");
             sb.AppendLine($"            if (_elem == null) global::BitSerializer.BitThrowHelper.ThrowCapacity(\"{field.MemberName}\", _i + 1, $\"contains a null reusable element at index {{_i}}\");");
         }
-        else if (field.ListElementIsTypeParameter)
-            sb.AppendLine($"            global::BitSerializer.IBitSerializable _elem = ({elementType})global::System.Activator.CreateInstance(typeof({elementType}))!;");
         else
             sb.AppendLine($"            global::BitSerializer.IBitSerializable _elem = new {elementType}();");
     }
@@ -2872,7 +3267,7 @@ internal static class DeserializerEmitter
         sb.AppendLine($"            global::BitSerializer.BitThrowHelper.ThrowInvalidData($\"Terminated string '{name}' requires a byte-aligned absolute bit offset on Deserialize, but got {{({offsetExpr}) & 7}} extra bits past the byte boundary.\");");
         sb.AppendLine($"        int _strByteOffset_{name} = ({offsetExpr}) >> 3;");
         sb.AppendLine($"        if (_strByteOffset_{name} > bytes.Length) global::BitSerializer.BitThrowHelper.ThrowNeedMoreData(\"Terminated string '{name}' starts beyond the available data.\");");
-        sb.AppendLine($"        int _strTerminator_{name} = bytes.Slice(_strByteOffset_{name}).IndexOf((byte)0);");
+        sb.AppendLine($"        int _strTerminator_{name} = global::System.MemoryExtensions.IndexOf(bytes.Slice(_strByteOffset_{name}), (byte)0);");
         sb.AppendLine($"        if (_strTerminator_{name} < 0) global::BitSerializer.BitThrowHelper.ThrowNeedMoreData(\"Terminated string '{name}' has no terminator.\");");
         sb.AppendLine($"        {memberAccess} = global::BitSerializer.BitStringHelper.Decode(bytes.Slice(_strByteOffset_{name}, _strTerminator_{name}), {GetBitStringEncodingExpression(field.StringEncodingName)});");
         sb.AppendLine($"        int {bitIndexVar} = {offsetExpr} + (_strTerminator_{name} + 1) * 8;");
@@ -2891,7 +3286,7 @@ internal static class DeserializerEmitter
         sb.AppendLine($"        long _strLenRaw_{name} = (long){helper}.ValueLength<{lenType}>(bytes, {offsetExpr}, {lengthBits});");
         sb.AppendLine($"        long _strRemBits_{name} = (long)bytes.Length * 8 - ({offsetExpr} + {lengthBits});");
         sb.AppendLine($"        if (_strLenRaw_{name} * 8 > _strRemBits_{name})");
-        sb.AppendLine($"            global::BitSerializer.BitThrowHelper.ThrowNeedMoreData($\"Length-prefix string '{name}' declares {{_strLenRaw_{name}}} bytes, but only {{System.Math.Max(0, _strRemBits_{name} / 8)}} bytes remain in the buffer after the {lengthBits}-bit length prefix.\");");
+        sb.AppendLine($"            global::BitSerializer.BitThrowHelper.ThrowNeedMoreData($\"Length-prefix string '{name}' declares {{_strLenRaw_{name}}} bytes, but only {{(global::System.Math.Max(0, _strRemBits_{name} / 8))}} bytes remain in the buffer after the {lengthBits}-bit length prefix.\");");
         if (field.LengthPrefixMaxBytes > 0)
         {
             sb.AppendLine($"        if (_strLenRaw_{name} > {field.LengthPrefixMaxBytes})");
@@ -2925,7 +3320,17 @@ internal static class DeserializerEmitter
             sb.AppendLine("        }");
         }
         else
+        {
+            if (hasOwnContext)
+            {
+                sb.AppendLine($"        int _nestedBitOff_{field.MemberName} = {offsetExpr};");
+                sb.AppendLine($"        var _nestedCtx_{field.MemberName} = ((global::BitSerializer.IBitSerializable){memberAccess}).DeserializeContext();");
+                sb.AppendLine($"        ((global::BitSerializer.IBitSerializable){memberAccess}).BeforeDeserialize(_nestedCtx_{field.MemberName}, bytes.Slice(_nestedBitOff_{field.MemberName} >> 3));");
+            }
             sb.AppendLine($"        _ncons_{field.MemberName} = {nestedCallExpr};");
+            if (hasOwnContext)
+                sb.AppendLine($"        ((global::BitSerializer.IBitSerializable){memberAccess}).AfterDeserialize(_nestedCtx_{field.MemberName}, bytes.Slice(_nestedBitOff_{field.MemberName} >> 3));");
+        }
         EmitNestedByteLengthVerify(sb, field, bitIndexVar, offsetExpr);
     }
 
@@ -2935,7 +3340,7 @@ internal static class DeserializerEmitter
         sb.AppendLine($"        int _ncons_{field.MemberName} = 0;");
         sb.AppendLine($"        if (_nbudgetBytes_{field.MemberName} > 0)");
         sb.AppendLine("        {");
-        if (reuseExisting && field.NestedIsReferenceType)
+        if (reuseExisting)
             sb.AppendLine($"            if ({interfaceLocal} == null) global::BitSerializer.BitThrowHelper.ThrowCapacity(\"{field.MemberName}\", 1);");
         if (hasOwnContext)
         {
@@ -2990,7 +3395,7 @@ internal static class DeserializerEmitter
         sb.AppendLine($"        long _lfsLenRaw_{name} = (long)({unsignedTwin})({ReadFieldExpr(emittedWireLocals, field.LengthFieldMemberName!)});");
         sb.AppendLine($"        long _lfsRemBits_{name} = (long)bytes.Length * 8 - ({offsetExpr});");
         sb.AppendLine($"        if (_lfsLenRaw_{name} * 8 > _lfsRemBits_{name})");
-        sb.AppendLine($"            global::BitSerializer.BitThrowHelper.ThrowNeedMoreData($\"Length-field string '{name}' declares {{_lfsLenRaw_{name}}} bytes (from field '{field.LengthFieldMemberName}'), but only {{System.Math.Max(0, _lfsRemBits_{name} / 8)}} bytes remain in the buffer.\");");
+        sb.AppendLine($"            global::BitSerializer.BitThrowHelper.ThrowNeedMoreData($\"Length-field string '{name}' declares {{_lfsLenRaw_{name}}} bytes (from field '{field.LengthFieldMemberName}'), but only {{(global::System.Math.Max(0, _lfsRemBits_{name} / 8))}} bytes remain in the buffer.\");");
 
         if (field.LengthFieldMaxBytes > 0)
         {

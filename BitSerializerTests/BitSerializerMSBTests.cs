@@ -599,21 +599,18 @@ public partial class BitSerializerMSBTests
     {
         var original = new ListData
         {
-            Count = 2,
+            Count = 0,
             Reserved = 0b00001111,
-            Items =
-            [
-                0x11,
-                0x22
-            ]
+            Items = []
         };
 
         var bytes = BitSerializerMSB.Serialize(original);
+        bytes.Length.ShouldBe(1);
         var deserialized = BitSerializerMSB.Deserialize<ListData>(bytes);
 
-        deserialized.Count.ShouldBe((byte)original.Items.Count);
+        deserialized.Count.ShouldBe((byte)0);
         deserialized.Reserved.ShouldBe(original.Reserved);
-        deserialized.Items.ShouldBe(original.Items);
+        deserialized.Items.ShouldBeEmpty();
     }
 
     [Fact]

@@ -103,11 +103,33 @@ public partial class BitSerializerByteLengthTests
         back.Data.Length.ShouldBe(0);
     }
 
+    public class SignedFrameLengthConverter : IBitFieldValueConverter
+    {
+        public static object OnSerializeConvert(object value)
+            => (ushort)(Convert.ToInt32(value) + 4);
+
+        public static object OnDeserializeConvert(object value)
+            => Convert.ToInt32(value) - 4;
+    }
+
+    [BitSerialize]
+    public partial class SignedBudgetAppFrame
+    {
+        [BitField] public ushort Length { get; set; }
+        [BitField] public ushort AppFrameType { get; set; }
+        [BitField] public ushort Reserved { get; set; }
+
+        [BitField]
+        [BitFieldRelated(nameof(Length),
+            ValueConverterType = typeof(SignedFrameLengthConverter),
+            RelationKind = BitRelationKind.ByteLength)]
+        public byte[] Data { get; set; } = Array.Empty<byte>();
+    }
+
     [Fact]
     public void AppFrameBase_DeserializeWithInvalidLengthThrows()
     {
-        // Length=3 is below the converter floor (needs >= 4). The converter returns a
-        // negative budget which the deserializer rejects before allocation.
+        // Length=3 wraps to ushort 65535 in GalFrameLengthConverter, exceeding the remaining buffer.
         byte[] bytes = new byte[]
         {
             0x00, 0x03, // Length = 3 (wire)
@@ -115,6 +137,26 @@ public partial class BitSerializerByteLengthTests
             0x00, 0x00, // Reserved
         };
         Should.Throw<InvalidDataException>(() => BitSerializerMSB.Deserialize<AppFrameBase>(bytes));
+    }
+
+    [Fact]
+    public void SignedBudgetAppFrame_NegativeBudget_ReturnsInvalidDataAndThrows()
+    {
+        // Even with plenty of trailing bytes in the buffer, a negative converted budget (-1)
+        // must be rejected as InvalidData rather than NeedMoreData or allocation failure.
+        byte[] bytes = new byte[]
+        {
+            0x00, 0x03, // Length = 3 -> converter returns -1
+            0x00, 0x01, // AppFrameType
+            0x00, 0x02, // Reserved
+            0xAA, 0xBB, 0xCC, 0xDD,
+        };
+        Should.Throw<InvalidDataException>(() => BitSerializerMSB.Deserialize<SignedBudgetAppFrame>(bytes));
+
+        var reusable = new SignedBudgetAppFrame { Data = new byte[8] };
+        var status = BitSerializerMSB.TryDeserializeInto(bytes, reusable, out int consumed);
+        status.ShouldBe(System.Buffers.OperationStatus.InvalidData);
+        consumed.ShouldBe(0);
     }
 
     [Fact]

@@ -537,11 +537,15 @@ public partial class BitSerializerCrcWholeBufferTests
             Inner = new InnerWholeBufferFrame { Header = 0xAB, Payload = 0x1234 },
         };
         var bytes = BitSerializerMSB.Serialize(data);
+        var expectedCrc = (ushort)CrcCcitt.Compute(new byte[] { 0xAB, 0x12, 0x34 }, 0);
+        data.Inner.Crc.ShouldBe(expectedCrc);
+
         var result = BitSerializerMSB.Deserialize<OuterWith1BitPrefix>(bytes);
         result.Flag.ShouldBe((byte)1);
         result.Padding.ShouldBe((byte)0x42);
         result.Inner.Header.ShouldBe((byte)0xAB);
         result.Inner.Payload.ShouldBe((ushort)0x1234);
+        result.Inner.Crc.ShouldBe(expectedCrc);
     }
 
     [Fact]

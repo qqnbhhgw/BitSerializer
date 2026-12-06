@@ -169,7 +169,15 @@ public partial class BitSerializerLengthPrefixStringTests
     {
         var original = new Utf8With16BitLength { Header = 0xFF, Footer = 0xEE, StationName = null! };
         byte[] bytes = BitSerializerMSB.Serialize(original);
+        bytes.Length.ShouldBe(4);
+        bytes[0].ShouldBe((byte)0xFF);
         ((bytes[1] << 8) | bytes[2]).ShouldBe(0);
+        bytes[3].ShouldBe((byte)0xEE);
+
+        var result = BitSerializerMSB.Deserialize<Utf8With16BitLength>(bytes);
+        result.Header.ShouldBe((byte)0xFF);
+        result.StationName.ShouldBe("");
+        result.Footer.ShouldBe((byte)0xEE);
     }
 
     [Fact]

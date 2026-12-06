@@ -1,4 +1,4 @@
-﻿using BitSerializer;
+using BitSerializer;
 using Shouldly;
 
 namespace BitSerializerTests;
@@ -406,5 +406,45 @@ public class BitSerializerComplexDataTests
         var another = BitSerializerMSB.Deserialize<HlhtBalise830>(bytes);
 
         another.ShouldBeEquivalentTo(hlhtBalise830);
+
+        var lsbBytes = BitSerializerLSB.Serialize(hlhtBalise830);
+        var lsbAnother = BitSerializerLSB.Deserialize<HlhtBalise830>(lsbBytes);
+        lsbAnother.ShouldBeEquivalentTo(hlhtBalise830);
+    }
+
+    [Fact]
+    public void ShouldRoundTrip_CTCS202_MsbAndLsb()
+    {
+        var hlhtBalise830 = new HlhtBalise830
+        {
+            QUpdown = QUpdown.Up,
+            MVersion = 0x12,
+            Media = 1,
+            NPig = 3,
+            NTotal = 5,
+            MDup = 2,
+            MCount = 99,
+            LineId = 7,
+            BaliseId = 42,
+            QLink = 1,
+            ETCSPkgId = 44,
+            HlhtETCS44 = new HlhtETCS44
+            {
+                QDir = QDir.Normal,
+                LPackage = 128,
+                NIDXUser = 202,
+                CTCSPkg = new CTCS202 { EMapVersion = 0x5A3C }
+            }
+        };
+
+        var msbBytes = BitSerializerMSB.Serialize(hlhtBalise830);
+        var msbResult = BitSerializerMSB.Deserialize<HlhtBalise830>(msbBytes);
+        msbResult.ShouldBeEquivalentTo(hlhtBalise830);
+        msbResult.HlhtETCS44.CTCSPkg.ShouldBeOfType<CTCS202>().EMapVersion.ShouldBe((ushort)0x5A3C);
+
+        var lsbBytes = BitSerializerLSB.Serialize(hlhtBalise830);
+        var lsbResult = BitSerializerLSB.Deserialize<HlhtBalise830>(lsbBytes);
+        lsbResult.ShouldBeEquivalentTo(hlhtBalise830);
+        lsbResult.HlhtETCS44.CTCSPkg.ShouldBeOfType<CTCS202>().EMapVersion.ShouldBe((ushort)0x5A3C);
     }
 }

@@ -305,16 +305,400 @@ public static class BitSerializerDefaults
         obj.AfterDeserialize(ctx, bytes);
     }
 
+    private static class ManualStructTraits<T> where T : IBitSerializable
+    {
+        internal static readonly bool IsGenerated = typeof(IBitSerializableGenerated).IsAssignableFrom(typeof(T));
+        internal static readonly bool OverridesSerializeContext;
+        internal static readonly bool OverridesBeforeSerialize;
+        internal static readonly bool OverridesAfterSerialize;
+        internal static readonly bool OverridesTrySerializeLsb;
+        internal static readonly bool OverridesTrySerializeMsb;
+        internal static readonly bool OverridesSerializeSpanLsb;
+        internal static readonly bool OverridesSerializeSpanMsb;
+        internal static readonly bool OverridesSerializeArrayLsb;
+        internal static readonly bool OverridesSerializeArrayMsb;
+        internal static readonly bool OverridesDeserializeContext;
+        internal static readonly bool OverridesBeforeDeserialize;
+        internal static readonly bool OverridesAfterDeserialize;
+        internal static readonly bool OverridesSerializeLsbCtx;
+        internal static readonly bool OverridesSerializeMsbCtx;
+        internal static readonly bool OverridesDeserializeLsbCtx;
+        internal static readonly bool OverridesDeserializeMsbCtx;
+        internal static readonly bool OverridesDeserializeLsbInto;
+        internal static readonly bool OverridesDeserializeMsbInto;
+        internal static readonly bool OverridesTryDeserializeLsbInto;
+        internal static readonly bool OverridesTryDeserializeMsbInto;
+
+        [System.Diagnostics.CodeAnalysis.UnconditionalSuppressMessage(
+            "Trimming", "IL2070",
+            Justification = "T is constrained to IBitSerializable; interface mapping methods for IBitSerializable are preserved.")]
+        static ManualStructTraits()
+        {
+            if (!typeof(T).IsValueType)
+                return;
+
+            var map = typeof(T).GetInterfaceMap(typeof(IBitSerializable));
+            for (int i = 0; i < map.InterfaceMethods.Length; i++)
+            {
+                var ifaceMethod = map.InterfaceMethods[i];
+                var targetMethod = map.TargetMethods[i];
+                if (targetMethod.DeclaringType == typeof(IBitSerializable))
+                    continue;
+
+                int paramCount = ifaceMethod.GetParameters().Length;
+                switch (ifaceMethod.Name)
+                {
+                    case nameof(IBitSerializable.SerializeContext) when paramCount == 0:
+                        OverridesSerializeContext = true;
+                        break;
+                    case nameof(IBitSerializable.BeforeSerialize) when paramCount == 2:
+                        OverridesBeforeSerialize = true;
+                        break;
+                    case nameof(IBitSerializable.AfterSerialize) when paramCount == 2:
+                        OverridesAfterSerialize = true;
+                        break;
+                    case nameof(IBitSerializable.TrySerializeLSB) when paramCount == 2:
+                        OverridesTrySerializeLsb = true;
+                        break;
+                    case nameof(IBitSerializable.TrySerializeMSB) when paramCount == 2:
+                        OverridesTrySerializeMsb = true;
+                        break;
+                    case nameof(IBitSerializable.SerializeSpanLSB) when paramCount == 1:
+                        OverridesSerializeSpanLsb = true;
+                        break;
+                    case nameof(IBitSerializable.SerializeSpanMSB) when paramCount == 1:
+                        OverridesSerializeSpanMsb = true;
+                        break;
+                    case nameof(IBitSerializable.SerializeArrayLSB) when paramCount == 0:
+                        OverridesSerializeArrayLsb = true;
+                        break;
+                    case nameof(IBitSerializable.SerializeArrayMSB) when paramCount == 0:
+                        OverridesSerializeArrayMsb = true;
+                        break;
+                    case nameof(IBitSerializable.DeserializeContext) when paramCount == 0:
+                        OverridesDeserializeContext = true;
+                        break;
+                    case nameof(IBitSerializable.BeforeDeserialize) when paramCount == 2:
+                        OverridesBeforeDeserialize = true;
+                        break;
+                    case nameof(IBitSerializable.AfterDeserialize) when paramCount == 2:
+                        OverridesAfterDeserialize = true;
+                        break;
+                    case nameof(IBitSerializable.SerializeLSB) when paramCount == 3:
+                        OverridesSerializeLsbCtx = true;
+                        break;
+                    case nameof(IBitSerializable.SerializeMSB) when paramCount == 3:
+                        OverridesSerializeMsbCtx = true;
+                        break;
+                    case nameof(IBitSerializable.DeserializeLSB) when paramCount == 3:
+                        OverridesDeserializeLsbCtx = true;
+                        break;
+                    case nameof(IBitSerializable.DeserializeMSB) when paramCount == 3:
+                        OverridesDeserializeMsbCtx = true;
+                        break;
+                    case nameof(IBitSerializable.DeserializeLSBInto) when paramCount == 4:
+                        OverridesDeserializeLsbInto = true;
+                        break;
+                    case nameof(IBitSerializable.DeserializeMSBInto) when paramCount == 4:
+                        OverridesDeserializeMsbInto = true;
+                        break;
+                    case nameof(IBitSerializable.TryDeserializeLSBInto) when paramCount == 5:
+                        OverridesTryDeserializeLsbInto = true;
+                        break;
+                    case nameof(IBitSerializable.TryDeserializeMSBInto) when paramCount == 5:
+                        OverridesTryDeserializeMsbInto = true;
+                        break;
+                }
+            }
+        }
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal static bool IsGeneratedOrReferenceType<T>() where T : IBitSerializable
+        => !typeof(T).IsValueType || ManualStructTraits<T>.IsGenerated;
+
+    internal static OperationStatus TrySerializeStructLSB<T>(ref T obj, Span<byte> destination, out int bytesWritten)
+        where T : IBitSerializable
+    {
+        if (ManualStructTraits<T>.OverridesTrySerializeLsb)
+            return obj.TrySerializeLSB(destination, out bytesWritten);
+
+        int requiredBytes = (obj.GetTotalBitLength() + 7) >> 3;
+        bytesWritten = 0;
+        if (destination.Length < requiredBytes)
+            return OperationStatus.DestinationTooSmall;
+
+        var target = destination[..requiredBytes];
+        target.Clear();
+        object? ctx = ManualStructTraits<T>.OverridesSerializeContext ? obj.SerializeContext() : null;
+        if (ManualStructTraits<T>.OverridesBeforeSerialize)
+            obj.BeforeSerialize(ctx, target);
+        int bitsWritten = ManualStructTraits<T>.OverridesSerializeLsbCtx
+            ? obj.SerializeLSB(target, 0, ctx)
+            : obj.SerializeLSB(target, 0);
+        if (ManualStructTraits<T>.OverridesAfterSerialize)
+            obj.AfterSerialize(ctx, target);
+        if (bitsWritten < 0 || bitsWritten > (long)target.Length * 8)
+            BitThrowHelper.ThrowInvalidOperation($"Serializer returned {bitsWritten} bits for a {target.Length}-byte destination.");
+        bytesWritten = (bitsWritten + 7) >> 3;
+        return OperationStatus.Done;
+    }
+
+    internal static OperationStatus TrySerializeStructMSB<T>(ref T obj, Span<byte> destination, out int bytesWritten)
+        where T : IBitSerializable
+    {
+        if (ManualStructTraits<T>.OverridesTrySerializeMsb)
+            return obj.TrySerializeMSB(destination, out bytesWritten);
+
+        int requiredBytes = (obj.GetTotalBitLength() + 7) >> 3;
+        bytesWritten = 0;
+        if (destination.Length < requiredBytes)
+            return OperationStatus.DestinationTooSmall;
+
+        var target = destination[..requiredBytes];
+        target.Clear();
+        object? ctx = ManualStructTraits<T>.OverridesSerializeContext ? obj.SerializeContext() : null;
+        if (ManualStructTraits<T>.OverridesBeforeSerialize)
+            obj.BeforeSerialize(ctx, target);
+        int bitsWritten = ManualStructTraits<T>.OverridesSerializeMsbCtx
+            ? obj.SerializeMSB(target, 0, ctx)
+            : obj.SerializeMSB(target, 0);
+        if (ManualStructTraits<T>.OverridesAfterSerialize)
+            obj.AfterSerialize(ctx, target);
+        if (bitsWritten < 0 || bitsWritten > (long)target.Length * 8)
+            BitThrowHelper.ThrowInvalidOperation($"Serializer returned {bitsWritten} bits for a {target.Length}-byte destination.");
+        bytesWritten = (bitsWritten + 7) >> 3;
+        return OperationStatus.Done;
+    }
+
+    internal static void SerializeStructSpanLSB<T>(ref T obj, Span<byte> bytes)
+        where T : IBitSerializable
+    {
+        if (ManualStructTraits<T>.OverridesSerializeSpanLsb)
+        {
+            obj.SerializeSpanLSB(bytes);
+            return;
+        }
+
+        int requiredBytes = (obj.GetTotalBitLength() + 7) >> 3;
+        if (bytes.Length < requiredBytes)
+            BitThrowHelper.ThrowArgumentException($"Destination requires at least {requiredBytes} bytes.", nameof(bytes));
+        bytes[..requiredBytes].Clear();
+        object? ctx = ManualStructTraits<T>.OverridesSerializeContext ? obj.SerializeContext() : null;
+        if (ManualStructTraits<T>.OverridesBeforeSerialize)
+            obj.BeforeSerialize(ctx, bytes);
+        if (ManualStructTraits<T>.OverridesSerializeLsbCtx)
+            obj.SerializeLSB(bytes, 0, ctx);
+        else
+            obj.SerializeLSB(bytes, 0);
+        if (ManualStructTraits<T>.OverridesAfterSerialize)
+            obj.AfterSerialize(ctx, bytes);
+    }
+
+    internal static void SerializeStructSpanMSB<T>(ref T obj, Span<byte> bytes)
+        where T : IBitSerializable
+    {
+        if (ManualStructTraits<T>.OverridesSerializeSpanMsb)
+        {
+            obj.SerializeSpanMSB(bytes);
+            return;
+        }
+
+        int requiredBytes = (obj.GetTotalBitLength() + 7) >> 3;
+        if (bytes.Length < requiredBytes)
+            BitThrowHelper.ThrowArgumentException($"Destination requires at least {requiredBytes} bytes.", nameof(bytes));
+        bytes[..requiredBytes].Clear();
+        object? ctx = ManualStructTraits<T>.OverridesSerializeContext ? obj.SerializeContext() : null;
+        if (ManualStructTraits<T>.OverridesBeforeSerialize)
+            obj.BeforeSerialize(ctx, bytes);
+        if (ManualStructTraits<T>.OverridesSerializeMsbCtx)
+            obj.SerializeMSB(bytes, 0, ctx);
+        else
+            obj.SerializeMSB(bytes, 0);
+        if (ManualStructTraits<T>.OverridesAfterSerialize)
+            obj.AfterSerialize(ctx, bytes);
+    }
+
+    internal static byte[] SerializeStructArrayLSB<T>(ref T obj)
+        where T : IBitSerializable
+    {
+        if (ManualStructTraits<T>.OverridesSerializeArrayLsb)
+            return obj.SerializeArrayLSB();
+
+        int requiredBytes = (obj.GetTotalBitLength() + 7) >> 3;
+        var bytes = new byte[requiredBytes];
+        object? ctx = ManualStructTraits<T>.OverridesSerializeContext ? obj.SerializeContext() : null;
+        if (ManualStructTraits<T>.OverridesBeforeSerialize)
+            obj.BeforeSerialize(ctx, bytes);
+        int bitsWritten = ManualStructTraits<T>.OverridesSerializeLsbCtx
+            ? obj.SerializeLSB(bytes, 0, ctx)
+            : obj.SerializeLSB(bytes, 0);
+        if (ManualStructTraits<T>.OverridesAfterSerialize)
+            obj.AfterSerialize(ctx, bytes);
+        if (bitsWritten < 0 || bitsWritten > (long)bytes.Length * 8)
+            BitThrowHelper.ThrowInvalidOperation($"Serializer returned {bitsWritten} bits for a {bytes.Length}-byte destination.");
+        return bytes;
+    }
+
+    internal static byte[] SerializeStructArrayMSB<T>(ref T obj)
+        where T : IBitSerializable
+    {
+        if (ManualStructTraits<T>.OverridesSerializeArrayMsb)
+            return obj.SerializeArrayMSB();
+
+        int requiredBytes = (obj.GetTotalBitLength() + 7) >> 3;
+        var bytes = new byte[requiredBytes];
+        object? ctx = ManualStructTraits<T>.OverridesSerializeContext ? obj.SerializeContext() : null;
+        if (ManualStructTraits<T>.OverridesBeforeSerialize)
+            obj.BeforeSerialize(ctx, bytes);
+        int bitsWritten = ManualStructTraits<T>.OverridesSerializeMsbCtx
+            ? obj.SerializeMSB(bytes, 0, ctx)
+            : obj.SerializeMSB(bytes, 0);
+        if (ManualStructTraits<T>.OverridesAfterSerialize)
+            obj.AfterSerialize(ctx, bytes);
+        if (bitsWritten < 0 || bitsWritten > (long)bytes.Length * 8)
+            BitThrowHelper.ThrowInvalidOperation($"Serializer returned {bitsWritten} bits for a {bytes.Length}-byte destination.");
+        return bytes;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static int GetTotalBitLengthGeneric<T>(in T? value) where T : IBitSerializable
+    {
+        if (!typeof(T).IsValueType && value is null)
+            return 0;
+        return value!.GetTotalBitLength();
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static int SerializeLSBGeneric<T>(in T value, Span<byte> bytes, int bitOffset, object? context) where T : IBitSerializable
+    {
+        if (!typeof(T).IsValueType || ManualStructTraits<T>.OverridesSerializeLsbCtx)
+            return value.SerializeLSB(bytes, bitOffset, context);
+        return value.SerializeLSB(bytes, bitOffset);
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static int SerializeMSBGeneric<T>(in T value, Span<byte> bytes, int bitOffset, object? context) where T : IBitSerializable
+    {
+        if (!typeof(T).IsValueType || ManualStructTraits<T>.OverridesSerializeMsbCtx)
+            return value.SerializeMSB(bytes, bitOffset, context);
+        return value.SerializeMSB(bytes, bitOffset);
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static int DeserializeLSBGeneric<T>(ref T value, ReadOnlySpan<byte> bytes, int bitOffset, object? context) where T : IBitSerializable
+    {
+        if (!typeof(T).IsValueType || ManualStructTraits<T>.OverridesDeserializeLsbCtx)
+            return value.DeserializeLSB(bytes, bitOffset, context);
+        return value.DeserializeLSB(bytes, bitOffset);
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static int DeserializeMSBGeneric<T>(ref T value, ReadOnlySpan<byte> bytes, int bitOffset, object? context) where T : IBitSerializable
+    {
+        if (!typeof(T).IsValueType || ManualStructTraits<T>.OverridesDeserializeMsbCtx)
+            return value.DeserializeMSB(bytes, bitOffset, context);
+        return value.DeserializeMSB(bytes, bitOffset);
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static int DeserializeLSBIntoGeneric<T>(ref T value, ReadOnlySpan<byte> bytes, int bitOffset, object? context, bool reuseOnly) where T : IBitSerializable
+    {
+        if (!typeof(T).IsValueType || ManualStructTraits<T>.OverridesDeserializeLsbInto)
+            return value.DeserializeLSBInto(bytes, bitOffset, context, reuseOnly);
+        if (ManualStructTraits<T>.OverridesDeserializeLsbCtx)
+            return value.DeserializeLSB(bytes, bitOffset, context);
+        return value.DeserializeLSB(bytes, bitOffset);
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static int DeserializeMSBIntoGeneric<T>(ref T value, ReadOnlySpan<byte> bytes, int bitOffset, object? context, bool reuseOnly) where T : IBitSerializable
+    {
+        if (!typeof(T).IsValueType || ManualStructTraits<T>.OverridesDeserializeMsbInto)
+            return value.DeserializeMSBInto(bytes, bitOffset, context, reuseOnly);
+        if (ManualStructTraits<T>.OverridesDeserializeMsbCtx)
+            return value.DeserializeMSB(bytes, bitOffset, context);
+        return value.DeserializeMSB(bytes, bitOffset);
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static OperationStatus TryDeserializeLSBIntoGeneric<T>(ref T value, ReadOnlySpan<byte> source, int bitOffset, object? context, bool reuseOnly, out int bitsConsumed) where T : IBitSerializable
+    {
+        if (!typeof(T).IsValueType || ManualStructTraits<T>.OverridesTryDeserializeLsbInto)
+            return value.TryDeserializeLSBInto(source, bitOffset, context, reuseOnly, out bitsConsumed);
+        return TryDeserializeStructLSBIntoSlow(ref value, source, bitOffset, context, reuseOnly, out bitsConsumed);
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static OperationStatus TryDeserializeMSBIntoGeneric<T>(ref T value, ReadOnlySpan<byte> source, int bitOffset, object? context, bool reuseOnly, out int bitsConsumed) where T : IBitSerializable
+    {
+        if (!typeof(T).IsValueType || ManualStructTraits<T>.OverridesTryDeserializeMsbInto)
+            return value.TryDeserializeMSBInto(source, bitOffset, context, reuseOnly, out bitsConsumed);
+        return TryDeserializeStructMSBIntoSlow(ref value, source, bitOffset, context, reuseOnly, out bitsConsumed);
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static OperationStatus TryDeserializeStructLSBIntoSlow<T>(ref T value, ReadOnlySpan<byte> source, int bitOffset, object? context, bool reuseOnly, out int bitsConsumed) where T : IBitSerializable
+    {
+        bitsConsumed = 0;
+        try
+        {
+            bitsConsumed = DeserializeLSBIntoGeneric(ref value, source, bitOffset, context, reuseOnly);
+            return OperationStatus.Done;
+        }
+        catch (BitSerializationCapacityException)
+        {
+            return OperationStatus.DestinationTooSmall;
+        }
+        catch (BitSerializationNeedMoreDataException)
+        {
+            return OperationStatus.NeedMoreData;
+        }
+        catch (System.IO.InvalidDataException)
+        {
+            return OperationStatus.InvalidData;
+        }
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static OperationStatus TryDeserializeStructMSBIntoSlow<T>(ref T value, ReadOnlySpan<byte> source, int bitOffset, object? context, bool reuseOnly, out int bitsConsumed) where T : IBitSerializable
+    {
+        bitsConsumed = 0;
+        try
+        {
+            bitsConsumed = DeserializeMSBIntoGeneric(ref value, source, bitOffset, context, reuseOnly);
+            return OperationStatus.Done;
+        }
+        catch (BitSerializationCapacityException)
+        {
+            return OperationStatus.DestinationTooSmall;
+        }
+        catch (BitSerializationNeedMoreDataException)
+        {
+            return OperationStatus.NeedMoreData;
+        }
+        catch (System.IO.InvalidDataException)
+        {
+            return OperationStatus.InvalidData;
+        }
+    }
+
     internal static OperationStatus TryDeserializeStructLSB<T>(ReadOnlySpan<byte> source, ref T value, out int bytesConsumed)
         where T : IBitSerializable
     {
         bytesConsumed = 0;
-        var ctx = value.DeserializeContext();
-        value.BeforeDeserialize(ctx, source);
+        object? ctx = ManualStructTraits<T>.OverridesDeserializeContext ? value.DeserializeContext() : null;
+        if (ManualStructTraits<T>.OverridesBeforeDeserialize)
+            value.BeforeDeserialize(ctx, source);
         int bitsConsumed;
         try
         {
-            bitsConsumed = value.DeserializeLSBInto(source, 0, ctx, true);
+            if (ManualStructTraits<T>.OverridesDeserializeLsbInto)
+                bitsConsumed = value.DeserializeLSBInto(source, 0, ctx, true);
+            else if (ManualStructTraits<T>.OverridesDeserializeLsbCtx)
+                bitsConsumed = value.DeserializeLSB(source, 0, ctx);
+            else
+                bitsConsumed = value.DeserializeLSB(source, 0);
         }
         catch (BitSerializationCapacityException)
         {
@@ -330,7 +714,8 @@ public static class BitSerializerDefaults
         }
         if (bitsConsumed > (long)source.Length * 8)
             return OperationStatus.NeedMoreData;
-        value.AfterDeserialize(ctx, source);
+        if (ManualStructTraits<T>.OverridesAfterDeserialize)
+            value.AfterDeserialize(ctx, source);
         bytesConsumed = (bitsConsumed + 7) >> 3;
         return OperationStatus.Done;
     }
@@ -339,12 +724,18 @@ public static class BitSerializerDefaults
         where T : IBitSerializable
     {
         bytesConsumed = 0;
-        var ctx = value.DeserializeContext();
-        value.BeforeDeserialize(ctx, source);
+        object? ctx = ManualStructTraits<T>.OverridesDeserializeContext ? value.DeserializeContext() : null;
+        if (ManualStructTraits<T>.OverridesBeforeDeserialize)
+            value.BeforeDeserialize(ctx, source);
         int bitsConsumed;
         try
         {
-            bitsConsumed = value.DeserializeMSBInto(source, 0, ctx, true);
+            if (ManualStructTraits<T>.OverridesDeserializeMsbInto)
+                bitsConsumed = value.DeserializeMSBInto(source, 0, ctx, true);
+            else if (ManualStructTraits<T>.OverridesDeserializeMsbCtx)
+                bitsConsumed = value.DeserializeMSB(source, 0, ctx);
+            else
+                bitsConsumed = value.DeserializeMSB(source, 0);
         }
         catch (BitSerializationCapacityException)
         {
@@ -360,7 +751,8 @@ public static class BitSerializerDefaults
         }
         if (bitsConsumed > (long)source.Length * 8)
             return OperationStatus.NeedMoreData;
-        value.AfterDeserialize(ctx, source);
+        if (ManualStructTraits<T>.OverridesAfterDeserialize)
+            value.AfterDeserialize(ctx, source);
         bytesConsumed = (bitsConsumed + 7) >> 3;
         return OperationStatus.Done;
     }
@@ -368,34 +760,44 @@ public static class BitSerializerDefaults
     internal static T DeserializeStructLSB<T>(ReadOnlySpan<byte> bytes) where T : IBitSerializable, new()
     {
         var result = new T();
-        var ctx = result.DeserializeContext();
-        result.BeforeDeserialize(ctx, bytes);
+        object? ctx = ManualStructTraits<T>.OverridesDeserializeContext ? result.DeserializeContext() : null;
+        if (ManualStructTraits<T>.OverridesBeforeDeserialize)
+            result.BeforeDeserialize(ctx, bytes);
         try
         {
-            result.DeserializeLSB(bytes, 0, ctx);
+            if (ManualStructTraits<T>.OverridesDeserializeLsbCtx)
+                result.DeserializeLSB(bytes, 0, ctx);
+            else
+                result.DeserializeLSB(bytes, 0);
         }
         catch (BitSerializationNeedMoreDataException exception)
         {
             throw new System.IO.InvalidDataException(exception.Message, exception);
         }
-        result.AfterDeserialize(ctx, bytes);
+        if (ManualStructTraits<T>.OverridesAfterDeserialize)
+            result.AfterDeserialize(ctx, bytes);
         return result;
     }
 
     internal static T DeserializeStructMSB<T>(ReadOnlySpan<byte> bytes) where T : IBitSerializable, new()
     {
         var result = new T();
-        var ctx = result.DeserializeContext();
-        result.BeforeDeserialize(ctx, bytes);
+        object? ctx = ManualStructTraits<T>.OverridesDeserializeContext ? result.DeserializeContext() : null;
+        if (ManualStructTraits<T>.OverridesBeforeDeserialize)
+            result.BeforeDeserialize(ctx, bytes);
         try
         {
-            result.DeserializeMSB(bytes, 0, ctx);
+            if (ManualStructTraits<T>.OverridesDeserializeMsbCtx)
+                result.DeserializeMSB(bytes, 0, ctx);
+            else
+                result.DeserializeMSB(bytes, 0);
         }
         catch (BitSerializationNeedMoreDataException exception)
         {
             throw new System.IO.InvalidDataException(exception.Message, exception);
         }
-        result.AfterDeserialize(ctx, bytes);
+        if (ManualStructTraits<T>.OverridesAfterDeserialize)
+            result.AfterDeserialize(ctx, bytes);
         return result;
     }
 }

@@ -97,6 +97,7 @@ OperationStatus readStatus =
 - 从 `0.13.0` 起，兼容 `Deserialize<T>()` 遇到未知多态判别值时抛 `InvalidDataException`（旧版本为 `InvalidOperationException`）。
 - `0.13.1`：多目标 `net8.0` + `net10.0`（双 TFM / LTS），NuGet 包同时包含两套运行时程序集。
 - `0.14.0`：核心热路径与批量吞吐优化（单次分发、字节对齐快路径与位段合并、零异常 `TryDeserializeInto`、`byte[]`/`ushort[]` 等批量拷贝与 SIMD 字节序反转、UTF-8 单遍编码与 Slicing-by-8 CRC）。
+- `0.15.0`：一等支持 `bool` 与 IEEE-754 `Half`/`float`/`double`（含集合与定点转换器位打包）、x64 PCLMULQDQ 与 ARM64 硬件加速 CRC-32、开放泛型字段/集合及手工 `struct` 全链路零装箱、`UTF-16LE/BE` 与 `Latin1` 字符串编码，以及 `BITS064`–`BITS066` 编译期诊断与完整生成器测试套件。
 - 字符串反序列化仍必须创建最终 `string`；多态类型变化等语义要求创建新对象的情况不属于严格原地模式。
 - 内置 CRC 和字符串序列化使用无临时对象路径。自定义 CRC 可额外实现 `IBitCrcAlgorithm<TSelf>`；数值转换器可实现 `IBitFieldValueConverter<TProperty, TWire>` 或 `IBitFieldValueConverter<TProperty, TWire, TContext>` 避免装箱。
 - 首次 JIT、泛型初始化、用户 Hook/Context/Converter 内部行为和异常路径不计入稳定热路径的零分配承诺。

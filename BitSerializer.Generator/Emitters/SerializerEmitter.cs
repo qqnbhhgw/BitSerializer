@@ -144,7 +144,11 @@ internal static class SerializerEmitter
                         && field.BitLength > 0;
 
         sb.AppendLine($"        int _nbits_{name} = 0;");
-        if (field.NestedIsReferenceType)
+        if (field.IsTypeParameter)
+        {
+            sb.AppendLine($"        _nbits_{name} = global::BitSerializer.BitSerializerDefaults.GetTotalBitLengthGeneric(this.{name});");
+        }
+        else if (field.NestedIsReferenceType)
         {
             sb.AppendLine($"        if (this.{name} != null)");
             sb.AppendLine("        {");
@@ -159,7 +163,7 @@ internal static class SerializerEmitter
             if (isStatic)
                 sb.AppendLine($"        _nbits_{name} = {field.BitLength};");
             else
-                sb.AppendLine($"        _nbits_{name} = ((global::BitSerializer.IBitSerializable)this.{name}).GetTotalBitLength();");
+                sb.AppendLine($"        _nbits_{name} = global::BitSerializer.BitSerializerDefaults.GetTotalBitLengthGeneric(this.{name});");
         }
 
         sb.AppendLine($"        if ((_nbits_{name} & 7) != 0)");
@@ -198,7 +202,10 @@ internal static class SerializerEmitter
         if (elementIsDynamic)
         {
             sb.AppendLine($"            for (int _i = 0; _i < this.{name}.{lengthProp}; _i++)");
-            sb.AppendLine($"                _collBits_{name} += ((global::BitSerializer.IBitSerializable)this.{name}[_i]).GetTotalBitLength();");
+            if (field.ListElementIsTypeParameter || !field.ListElementIsReferenceType)
+                sb.AppendLine($"                _collBits_{name} += global::BitSerializer.BitSerializerDefaults.GetTotalBitLengthGeneric(this.{name}[_i]);");
+            else
+                sb.AppendLine($"                _collBits_{name} += ((global::BitSerializer.IBitSerializable)this.{name}[_i]).GetTotalBitLength();");
         }
         else
         {
@@ -557,7 +564,17 @@ internal static class SerializerEmitter
             {
                 EmitSerializeConverter(sb, field, memberAccess);
                 fieldEndVar = $"_bitIndex_{field.MemberName}";
-                sb.AppendLine($"        int {fieldEndVar} = {bitOffsetExpr} + ((global::BitSerializer.IBitSerializable){memberAccess}).{methodName}({targetSpan}, {bitOffsetExpr}, context);");
+                bool isByteLengthCarrier = field.RelationKind == 1 && field.RelatedMemberName != null;
+                if (isByteLengthCarrier)
+                {
+                    sb.AppendLine($"        int {fieldEndVar} = {bitOffsetExpr};");
+                    sb.AppendLine($"        if (typeof({field.MemberTypeName}).IsValueType || {memberAccess} != null)");
+                    sb.AppendLine($"            {fieldEndVar} = {bitOffsetExpr} + global::BitSerializer.BitSerializerDefaults.{methodName}Generic({memberAccess}!, {targetSpan}, {bitOffsetExpr}, context);");
+                }
+                else
+                {
+                    sb.AppendLine($"        int {fieldEndVar} = {bitOffsetExpr} + global::BitSerializer.BitSerializerDefaults.{methodName}Generic({memberAccess}!, {targetSpan}, {bitOffsetExpr}, context);");
+                }
                 fieldEndsByteAligned = false;
             }
             else if (field.IsNestedType)
@@ -682,17 +699,34 @@ internal static class SerializerEmitter
             string valExpr;
             if (f.HasConstantValue)
             {
-                valExpr = $"unchecked(({typeName}){f.ConstantValue}L)";
-                string assignedLiteral = f.IsEnum
-                    ? $"({f.MemberTypeFullName})unchecked(({typeName}){f.ConstantValue}L)"
-                    : $"unchecked(({f.MemberTypeFullName}){f.ConstantValue}L)";
-                sb.AppendLine($"        {memberAccess} = {assignedLiteral};");
+                if (f.IsBool)
+                {
+                    valExpr = f.ConstantValue != 0 ? "1U" : "0U";
+                    sb.AppendLine($"        {memberAccess} = {(f.ConstantValue != 0 ? "true" : "false")};");
+                }
+                else
+                {
+                    valExpr = $"unchecked(({typeName}){f.ConstantValue}L)";
+                    string assignedLiteral = f.IsEnum
+                        ? $"({f.MemberTypeFullName})unchecked(({typeName}){f.ConstantValue}L)"
+                        : $"unchecked(({f.MemberTypeFullName}){f.ConstantValue}L)";
+                    sb.AppendLine($"        {memberAccess} = {assignedLiteral};");
+                }
             }
             else if (f.ValueConverterTypeFullName != null && f.ValueConverterHasSerialize)
             {
                 var convertCall = BuildSerializeConverterCall(f, memberAccess);
                 var wireTypeName = f.ValueConverterWireTypeFullName ?? typeName;
-                valExpr = $"unchecked(({wireTypeName}){convertCall})";
+                if (wireTypeName == "bool")
+                    valExpr = $"(({convertCall}) ? 1U : 0U)";
+                else if (f.IsBool && !f.ValueConverterIsStronglyTyped)
+                    valExpr = $"global::System.Convert.ToUInt64({convertCall})";
+                else
+                    valExpr = $"unchecked(({wireTypeName}){convertCall})";
+            }
+            else if (f.IsBool)
+            {
+                valExpr = $"({memberAccess} ? 1U : 0U)";
             }
             else if (f.IsEnum)
             {
@@ -732,11 +766,18 @@ internal static class SerializerEmitter
         string memberAccess, string bitOffsetExpr, string? byteOffsetExpr)
     {
         var typeName = field.IsEnum ? field.EnumUnderlyingTypeName! : field.MemberTypeName;
-        string wireTypeName = typeName;
+        string wireTypeName = field.IsBool ? GetBitWireTypeName(field.BitLength) : typeName;
         string valueExpr;
 
         if (field.HasConstantValue)
         {
+            if (field.IsBool)
+            {
+                valueExpr = field.ConstantValue != 0 ? $"({wireTypeName})1" : $"({wireTypeName})0";
+                EmitAlignedOrBitPrimitiveWrite(sb, field, helper, wireTypeName, targetSpan, bitOffsetExpr, byteOffsetExpr, valueExpr);
+                sb.AppendLine($"        {memberAccess} = {(field.ConstantValue != 0 ? "true" : "false")};");
+                return;
+            }
             valueExpr = $"unchecked(({typeName}){field.ConstantValue}L)";
             string assignedLiteral = field.IsEnum
                 ? $"({field.MemberTypeFullName})unchecked(({typeName}){field.ConstantValue}L)"
@@ -749,8 +790,42 @@ internal static class SerializerEmitter
         if (field.ValueConverterTypeFullName != null && field.ValueConverterHasSerialize)
         {
             var convertCall = BuildSerializeConverterCall(field, memberAccess);
-            wireTypeName = field.ValueConverterWireTypeFullName ?? typeName;
-            valueExpr = $"unchecked(({wireTypeName}){convertCall})";
+            if (field.ValueConverterIsStronglyTyped)
+            {
+                var convWire = field.ValueConverterWireTypeFullName ?? wireTypeName;
+                if (convWire == "bool")
+                {
+                    wireTypeName = GetBitWireTypeName(field.BitLength);
+                    valueExpr = $"(({convertCall}) ? ({wireTypeName})1 : ({wireTypeName})0)";
+                }
+                else if (IsFloatingPointTypeName(convWire))
+                {
+                    wireTypeName = convWire;
+                    valueExpr = convertCall;
+                }
+                else
+                {
+                    wireTypeName = convWire;
+                    valueExpr = $"unchecked(({wireTypeName}){convertCall})";
+                }
+            }
+            else if (field.IsBool)
+            {
+                valueExpr = $"unchecked(({wireTypeName})global::System.Convert.ToUInt64({convertCall}))";
+            }
+            else if (field.IsFloatingPoint)
+            {
+                wireTypeName = field.MemberTypeName;
+                valueExpr = $"({field.MemberTypeName}){convertCall}";
+            }
+            else
+            {
+                valueExpr = $"unchecked(({wireTypeName}){convertCall})";
+            }
+        }
+        else if (field.IsBool)
+        {
+            valueExpr = $"({memberAccess} ? ({wireTypeName})1 : ({wireTypeName})0)";
         }
         else if (field.IsEnum)
         {
@@ -768,6 +843,21 @@ internal static class SerializerEmitter
         StringBuilder sb, BitFieldModel field, string helper, string typeName,
         string targetSpan, string bitOffsetExpr, string? byteOffsetExpr, string valueExpr)
     {
+        if (IsFloatingPointTypeName(typeName))
+        {
+            string endian = helper.Contains("LSB") ? "LittleEndian" : "BigEndian";
+            if (byteOffsetExpr != null)
+            {
+                string binMethod = GetFloatBinaryMethodName(typeName);
+                sb.AppendLine($"        global::System.Buffers.Binary.BinaryPrimitives.Write{binMethod}{endian}({targetSpan}.Slice({byteOffsetExpr}), {valueExpr});");
+                return;
+            }
+            string unsignedType = GetFloatUnsignedTypeName(typeName);
+            string bitsExpr = GetFloatToBitsExpr(typeName, valueExpr);
+            sb.AppendLine($"        {helper}.SetValueLength<{unsignedType}>({targetSpan}, {bitOffsetExpr}, {field.BitLength}, {bitsExpr});");
+            return;
+        }
+
         if (byteOffsetExpr != null && (field.BitLength == 8 || field.BitLength == 16 || field.BitLength == 32 || field.BitLength == 64))
         {
             if (field.BitLength == 8)
@@ -803,8 +893,12 @@ internal static class SerializerEmitter
         {
             int elemBytes = elemBits >> 3;
             string elemFull = field.ListElementTypeFullName!;
-            string nativePrimType = field.ListElementIsEnum ? field.ListElementEnumUnderlyingTypeName! : NormalizePrimitiveTypeName(elemFull);
-            bool matchesNativeWidth = GetPrimitiveBitWidth(nativePrimType) == elemBits;
+            string nativePrimType = field.ListElementIsEnum
+                ? field.ListElementEnumUnderlyingTypeName!
+                : field.ListElementIsFloatingPoint
+                    ? GetFloatUnsignedTypeName(elemFull)
+                    : NormalizePrimitiveTypeName(elemFull);
+            bool matchesNativeWidth = !field.ListElementIsBool && GetPrimitiveBitWidth(nativePrimType) == elemBits;
             string spanVar = $"_srcSpan_{name}";
 
             if (field.ConsumeRemaining)
@@ -813,7 +907,7 @@ internal static class SerializerEmitter
                 sb.AppendLine($"        int _listCount_{name} = {spanVar}.Length;");
                 sb.AppendLine($"        if (_listCount_{name} > 0)");
                 sb.AppendLine("        {");
-                EmitBulkPrimitiveWrite(sb, spanVar, targetSpan, byteOffsetExpr, $"_listCount_{name}", elemBits, elemBytes, elemFull, nativePrimType, matchesNativeWidth, isLsb, "            ");
+                EmitBulkPrimitiveWrite(sb, spanVar, targetSpan, byteOffsetExpr, $"_listCount_{name}", elemBits, elemBytes, elemFull, nativePrimType, matchesNativeWidth, field.ListElementIsBool, isLsb, "            ");
                 sb.AppendLine("        }");
                 sb.AppendLine($"        int {bitIndexVar} = {bitOffsetExpr} + _listCount_{name} * {elemBits};");
                 return true;
@@ -826,7 +920,7 @@ internal static class SerializerEmitter
                 sb.AppendLine($"        int _copyCount_{name} = {spanVar}.Length < {fixedN} ? {spanVar}.Length : {fixedN};");
                 sb.AppendLine($"        if (_copyCount_{name} > 0)");
                 sb.AppendLine("        {");
-                EmitBulkPrimitiveWrite(sb, $"{spanVar}.Slice(0, _copyCount_{name})", targetSpan, byteOffsetExpr, $"_copyCount_{name}", elemBits, elemBytes, elemFull, nativePrimType, matchesNativeWidth, isLsb, "            ");
+                EmitBulkPrimitiveWrite(sb, $"{spanVar}.Slice(0, _copyCount_{name})", targetSpan, byteOffsetExpr, $"_copyCount_{name}", elemBits, elemBytes, elemFull, nativePrimType, matchesNativeWidth, field.ListElementIsBool, isLsb, "            ");
                 sb.AppendLine("        }");
                 sb.AppendLine($"        if (_copyCount_{name} < {fixedN})");
                 sb.AppendLine($"            {targetSpan}.Slice(({byteOffsetExpr}) + _copyCount_{name} * {elemBytes}, ({fixedN} - _copyCount_{name}) * {elemBytes}).Clear();");
@@ -838,7 +932,7 @@ internal static class SerializerEmitter
             {
                 int fixedN = field.FixedCount.Value;
                 EmitCollectionReadSpan(sb, field, memberAccess, spanVar);
-                EmitBulkPrimitiveWrite(sb, $"{spanVar}.Slice(0, {fixedN})", targetSpan, byteOffsetExpr, fixedN.ToString(), elemBits, elemBytes, elemFull, nativePrimType, matchesNativeWidth, isLsb, "        ");
+                EmitBulkPrimitiveWrite(sb, $"{spanVar}.Slice(0, {fixedN})", targetSpan, byteOffsetExpr, fixedN.ToString(), elemBits, elemBytes, elemFull, nativePrimType, matchesNativeWidth, field.ListElementIsBool, isLsb, "        ");
                 sb.AppendLine($"        int {bitIndexVar} = {bitOffsetExpr} + {fixedN * elemBits};");
                 return true;
             }
@@ -848,7 +942,7 @@ internal static class SerializerEmitter
                 sb.AppendLine($"        int _listCount_{name} = {spanVar}.Length;");
                 sb.AppendLine($"        if (_listCount_{name} > 0)");
                 sb.AppendLine("        {");
-                EmitBulkPrimitiveWrite(sb, spanVar, targetSpan, byteOffsetExpr, $"_listCount_{name}", elemBits, elemBytes, elemFull, nativePrimType, matchesNativeWidth, isLsb, "            ");
+                EmitBulkPrimitiveWrite(sb, spanVar, targetSpan, byteOffsetExpr, $"_listCount_{name}", elemBits, elemBytes, elemFull, nativePrimType, matchesNativeWidth, field.ListElementIsBool, isLsb, "            ");
                 sb.AppendLine("        }");
                 sb.AppendLine($"        int {bitIndexVar} = {bitOffsetExpr} + _listCount_{name} * {elemBits};");
                 return true;
@@ -944,8 +1038,25 @@ internal static class SerializerEmitter
     private static void EmitBulkPrimitiveWrite(
         StringBuilder sb, string srcSpanExpr, string targetSpan, string byteOffsetExpr, string countExpr,
         int elemBits, int elemBytes, string elemFull, string nativePrimType, bool matchesNativeWidth,
-        bool isLsb, string indent)
+        bool isBool, bool isLsb, string indent)
     {
+        if (isBool)
+        {
+            string boolEndian = isLsb ? "LittleEndian" : "BigEndian";
+            string boolMethodType = elemBits == 16 ? "UInt16" : elemBits == 32 ? "UInt32" : "UInt64";
+            string boolCastType = elemBits == 8 ? "byte" : elemBits == 16 ? "ushort" : elemBits == 32 ? "uint" : "ulong";
+            sb.AppendLine($"{indent}var _wSrc = {srcSpanExpr};");
+            sb.AppendLine($"{indent}int _wOff = {byteOffsetExpr};");
+            sb.AppendLine($"{indent}for (int _i = 0; _i < _wSrc.Length; _i++)");
+            sb.AppendLine($"{indent}{{");
+            if (elemBits == 8)
+                sb.AppendLine($"{indent}    {targetSpan}[_wOff + _i] = _wSrc[_i] ? (byte)1 : (byte)0;");
+            else
+                sb.AppendLine($"{indent}    global::System.Buffers.Binary.BinaryPrimitives.Write{boolMethodType}{boolEndian}({targetSpan}.Slice(_wOff + _i * {elemBytes}), _wSrc[_i] ? ({boolCastType})1 : ({boolCastType})0);");
+            sb.AppendLine($"{indent}}}");
+            return;
+        }
+
         if (elemBits == 8 && matchesNativeWidth)
         {
             if (elemFull == "byte" || elemFull == "global::System.Byte")
@@ -1255,7 +1366,17 @@ internal static class SerializerEmitter
             {
                 EmitSerializeConverter(sb, field, memberAccess);
                 fieldEndVar = $"_bitIndex_{field.MemberName}";
-                sb.AppendLine($"        int {fieldEndVar} = {offsetExpr} + ((global::BitSerializer.IBitSerializable){memberAccess}).{methodName}(bytes, {offsetExpr}, context);");
+                bool isByteLengthCarrier = field.RelationKind == 1 && field.RelatedMemberName != null;
+                if (isByteLengthCarrier)
+                {
+                    sb.AppendLine($"        int {fieldEndVar} = {offsetExpr};");
+                    sb.AppendLine($"        if (typeof({field.MemberTypeName}).IsValueType || {memberAccess} != null)");
+                    sb.AppendLine($"            {fieldEndVar} = {offsetExpr} + global::BitSerializer.BitSerializerDefaults.{methodName}Generic({memberAccess}!, bytes, {offsetExpr}, context);");
+                }
+                else
+                {
+                    sb.AppendLine($"        int {fieldEndVar} = {offsetExpr} + global::BitSerializer.BitSerializerDefaults.{methodName}Generic({memberAccess}!, bytes, {offsetExpr}, context);");
+                }
             }
             else if (field.IsNestedType)
             {
@@ -1446,9 +1567,17 @@ internal static class SerializerEmitter
     private static void EmitPrimitiveSerialize(StringBuilder sb, BitFieldModel field, string helper, string memberAccess, string offsetExpr)
     {
         var typeName = field.IsEnum ? field.EnumUnderlyingTypeName! : field.MemberTypeName;
+        string wireTypeName = field.IsBool ? GetBitWireTypeName(field.BitLength) : typeName;
 
         if (field.HasConstantValue)
         {
+            if (field.IsBool)
+            {
+                string boolLiteral = field.ConstantValue != 0 ? $"({wireTypeName})1" : $"({wireTypeName})0";
+                EmitPrimitiveWrite(sb, field, helper, wireTypeName, offsetExpr, boolLiteral);
+                sb.AppendLine($"        {memberAccess} = {(field.ConstantValue != 0 ? "true" : "false")};");
+                return;
+            }
             string literal = $"unchecked(({typeName}){field.ConstantValue}L)";
             EmitPrimitiveWrite(sb, field, helper, typeName, offsetExpr, literal);
             string assignedLiteral = field.IsEnum
@@ -1461,8 +1590,39 @@ internal static class SerializerEmitter
         if (field.ValueConverterTypeFullName != null && field.ValueConverterHasSerialize)
         {
             var convertCall = BuildSerializeConverterCall(field, memberAccess);
-            var wireTypeName = field.ValueConverterWireTypeFullName ?? typeName;
-            EmitPrimitiveWrite(sb, field, helper, wireTypeName, offsetExpr, $"unchecked(({wireTypeName}){convertCall})");
+            if (field.ValueConverterIsStronglyTyped)
+            {
+                var convWire = field.ValueConverterWireTypeFullName ?? wireTypeName;
+                if (convWire == "bool")
+                {
+                    wireTypeName = GetBitWireTypeName(field.BitLength);
+                    EmitPrimitiveWrite(sb, field, helper, wireTypeName, offsetExpr, $"(({convertCall}) ? ({wireTypeName})1 : ({wireTypeName})0)");
+                }
+                else if (IsFloatingPointTypeName(convWire))
+                {
+                    EmitPrimitiveWrite(sb, field, helper, convWire, offsetExpr, convertCall);
+                }
+                else
+                {
+                    EmitPrimitiveWrite(sb, field, helper, convWire, offsetExpr, $"unchecked(({convWire}){convertCall})");
+                }
+            }
+            else if (field.IsBool)
+            {
+                EmitPrimitiveWrite(sb, field, helper, wireTypeName, offsetExpr, $"unchecked(({wireTypeName})global::System.Convert.ToUInt64({convertCall}))");
+            }
+            else if (field.IsFloatingPoint)
+            {
+                EmitPrimitiveWrite(sb, field, helper, field.MemberTypeName, offsetExpr, $"({field.MemberTypeName}){convertCall}");
+            }
+            else
+            {
+                EmitPrimitiveWrite(sb, field, helper, wireTypeName, offsetExpr, $"unchecked(({wireTypeName}){convertCall})");
+            }
+        }
+        else if (field.IsBool)
+        {
+            EmitPrimitiveWrite(sb, field, helper, wireTypeName, offsetExpr, $"({memberAccess} ? ({wireTypeName})1 : ({wireTypeName})0)");
         }
         else if (field.IsEnum)
         {
@@ -1476,6 +1636,24 @@ internal static class SerializerEmitter
 
     private static void EmitPrimitiveWrite(StringBuilder sb, BitFieldModel field, string helper, string typeName, string offsetExpr, string valueExpr)
     {
+        if (IsFloatingPointTypeName(typeName))
+        {
+            string floatUnsigned = GetFloatUnsignedTypeName(typeName);
+            string floatBits = GetFloatToBitsExpr(typeName, valueExpr);
+            if ((field.BitStartIndex & 7) != 0)
+            {
+                sb.AppendLine($"        {helper}.SetValueLength<{floatUnsigned}>(bytes, {offsetExpr}, {field.BitLength}, {floatBits});");
+                return;
+            }
+            string floatEndian = helper.Contains("LSB") ? "LittleEndian" : "BigEndian";
+            string binMethod = GetFloatBinaryMethodName(typeName);
+            sb.AppendLine($"        if ((({offsetExpr}) & 7) == 0)");
+            sb.AppendLine($"            global::System.Buffers.Binary.BinaryPrimitives.Write{binMethod}{floatEndian}(bytes.Slice(({offsetExpr}) >> 3), {valueExpr});");
+            sb.AppendLine("        else");
+            sb.AppendLine($"            {helper}.SetValueLength<{floatUnsigned}>(bytes, {offsetExpr}, {field.BitLength}, {floatBits});");
+            return;
+        }
+
         if ((field.BitStartIndex & 7) != 0 || (field.BitLength != 8 && field.BitLength != 16 && field.BitLength != 32 && field.BitLength != 64))
         {
             sb.AppendLine($"        {helper}.SetValueLength<{typeName}>(bytes, {offsetExpr}, {field.BitLength}, {valueExpr});");
@@ -1503,6 +1681,26 @@ internal static class SerializerEmitter
         sb.AppendLine($"            {helper}.SetValueLength<{typeName}>(bytes, {offsetExpr}, {field.BitLength}, {valueExpr});");
     }
 
+    private static void EmitListElementBitWrite(StringBuilder sb, BitFieldModel field, string helper, string targetSpan, string bitPosExpr, string valueExpr, string indent = "            ")
+    {
+        int elemBits = field.ListElementBitLength;
+        if (field.ListElementIsBool)
+        {
+            string wireType = GetBitWireTypeName(elemBits);
+            sb.AppendLine($"{indent}{helper}.SetValueLength<{wireType}>({targetSpan}, {bitPosExpr}, {elemBits}, ({valueExpr}) ? ({wireType})1 : ({wireType})0);");
+        }
+        else if (field.ListElementIsFloatingPoint)
+        {
+            string unsignedType = GetFloatUnsignedTypeName(field.ListElementTypeFullName!);
+            string bitsExpr = GetFloatToBitsExpr(field.ListElementTypeFullName!, valueExpr);
+            sb.AppendLine($"{indent}{helper}.SetValueLength<{unsignedType}>({targetSpan}, {bitPosExpr}, {elemBits}, {bitsExpr});");
+        }
+        else
+        {
+            sb.AppendLine($"{indent}{helper}.SetValueLength<{field.ListElementTypeFullName}>({targetSpan}, {bitPosExpr}, {elemBits}, {valueExpr});");
+        }
+    }
+
     private static void EmitListSerialize(StringBuilder sb, BitFieldModel field, string helper, string memberAccess, string bitIndexVar, string offsetExpr, string targetSpan)
     {
         int elemBits = field.ListElementBitLength;
@@ -1518,7 +1716,7 @@ internal static class SerializerEmitter
             sb.AppendLine($"        int _listCount_{field.MemberName} = {memberAccess}?.{lenProp} ?? 0;");
             sb.AppendLine($"        for (int _i = 0; _i < _listCount_{field.MemberName}; _i++)");
             sb.AppendLine("        {");
-            sb.AppendLine($"            {helper}.SetValueLength<{field.ListElementTypeFullName}>({targetSpan}, {bitIndexVar}, {elemBits}, {memberAccess}[_i]);");
+            EmitListElementBitWrite(sb, field, helper, targetSpan, bitIndexVar, $"{memberAccess}[_i]");
             sb.AppendLine($"            {bitIndexVar} += {elemBits};");
             sb.AppendLine("        }");
             return;
@@ -1531,7 +1729,7 @@ internal static class SerializerEmitter
             sb.AppendLine($"        for (int _i = 0; _i < {field.FixedCount.Value}; _i++)");
             sb.AppendLine("        {");
             sb.AppendLine($"            {field.ListElementTypeFullName} _padVal_{field.MemberName} = _i < _padLen_{field.MemberName} ? {memberAccess}[_i] : default({field.ListElementTypeFullName});");
-            sb.AppendLine($"            {helper}.SetValueLength<{field.ListElementTypeFullName}>({targetSpan}, {offsetExpr} + _i * {elemBits}, {elemBits}, _padVal_{field.MemberName});");
+            EmitListElementBitWrite(sb, field, helper, targetSpan, $"{offsetExpr} + _i * {elemBits}", $"_padVal_{field.MemberName}");
             sb.AppendLine("        }");
             sb.AppendLine($"        int {bitIndexVar} = {offsetExpr} + {field.FixedCount.Value * elemBits};");
             return;
@@ -1544,7 +1742,10 @@ internal static class SerializerEmitter
                 sb.AppendLine($"        for (int _i = 0; _i < {field.FixedCount.Value}; _i++)");
                 sb.AppendLine("        {");
                 if (hasCtx) EmitSerializeElementContextBefore(sb, ibsElem, $"{offsetExpr} + _i * {elemBits}", targetSpan);
-                sb.AppendLine($"            ({ibsElem}).{serializeMethod}({targetSpan}, {offsetExpr} + _i * {elemBits}, {ctxArg});");
+                if (field.ListElementIsTypeParameter)
+                    sb.AppendLine($"            global::BitSerializer.BitSerializerDefaults.{serializeMethod}Generic({memberAccess}[_i], {targetSpan}, {offsetExpr} + _i * {elemBits}, {ctxArg});");
+                else
+                    sb.AppendLine($"            ({ibsElem}).{serializeMethod}({targetSpan}, {offsetExpr} + _i * {elemBits}, {ctxArg});");
                 if (hasCtx) EmitSerializeElementContextAfter(sb, ibsElem, targetSpan);
                 sb.AppendLine("        }");
                 sb.AppendLine($"        int {bitIndexVar} = {offsetExpr} + {field.FixedCount.Value * elemBits};");
@@ -1566,7 +1767,10 @@ internal static class SerializerEmitter
                 sb.AppendLine($"        for (int _i = 0; _i < {countExpr}; _i++)");
                 sb.AppendLine("        {");
                 if (hasCtx) EmitSerializeElementContextBefore(sb, ibsElem, bitIndexVar, targetSpan);
-                sb.AppendLine($"            {bitIndexVar} += ({ibsElem}).{serializeMethod}({targetSpan}, {bitIndexVar}, {ctxArg});");
+                if (field.ListElementIsTypeParameter)
+                    sb.AppendLine($"            {bitIndexVar} += global::BitSerializer.BitSerializerDefaults.{serializeMethod}Generic({memberAccess}[_i], {targetSpan}, {bitIndexVar}, {ctxArg});");
+                else
+                    sb.AppendLine($"            {bitIndexVar} += ({ibsElem}).{serializeMethod}({targetSpan}, {bitIndexVar}, {ctxArg});");
                 if (hasCtx) EmitSerializeElementContextAfter(sb, ibsElem, targetSpan);
                 sb.AppendLine("        }");
             }
@@ -1595,7 +1799,7 @@ internal static class SerializerEmitter
                 }
                 else
                 {
-                    sb.AppendLine($"            {helper}.SetValueLength<{field.ListElementTypeFullName}>({targetSpan}, {offsetExpr} + _i * {elemBits}, {elemBits}, {memberAccess}[_i]);");
+                    EmitListElementBitWrite(sb, field, helper, targetSpan, $"{offsetExpr} + _i * {elemBits}", $"{memberAccess}[_i]");
                 }
                 sb.AppendLine("        }");
                 sb.AppendLine($"        int {bitIndexVar} = {offsetExpr} + {field.FixedCount.Value * elemBits};");
@@ -1623,7 +1827,7 @@ internal static class SerializerEmitter
             }
             else
             {
-                sb.AppendLine($"            {helper}.SetValueLength<{field.ListElementTypeFullName}>({targetSpan}, {bitIndexVar}, {elemBits}, {memberAccess}[_i]);");
+                EmitListElementBitWrite(sb, field, helper, targetSpan, bitIndexVar, $"{memberAccess}[_i]");
                 sb.AppendLine($"            {bitIndexVar} += {elemBits};");
             }
             sb.AppendLine("        }");
@@ -1769,6 +1973,7 @@ internal static class SerializerEmitter
 
     internal static string NormalizePrimitiveTypeName(string typeName) => typeName switch
     {
+        "global::System.Boolean" => "bool",
         "global::System.Byte" => "byte",
         "global::System.SByte" => "sbyte",
         "global::System.Int16" => "short",
@@ -1777,16 +1982,65 @@ internal static class SerializerEmitter
         "global::System.UInt32" => "uint",
         "global::System.Int64" => "long",
         "global::System.UInt64" => "ulong",
+        "global::System.Single" => "float",
+        "global::System.Double" => "double",
+        "global::System.Half" => "global::System.Half",
         _ => typeName,
     };
 
     internal static int GetPrimitiveBitWidth(string primType) => primType switch
     {
         "byte" or "sbyte" => 8,
-        "short" or "ushort" => 16,
-        "int" or "uint" => 32,
-        "long" or "ulong" => 64,
+        "short" or "ushort" or "Half" or "global::System.Half" => 16,
+        "int" or "uint" or "float" or "global::System.Single" => 32,
+        "long" or "ulong" or "double" or "global::System.Double" => 64,
         _ => 0,
+    };
+
+    internal static string GetBitWireTypeName(int bitLength) => bitLength switch
+    {
+        <= 8 => "byte",
+        <= 16 => "ushort",
+        <= 32 => "uint",
+        _ => "ulong",
+    };
+
+    internal static bool IsFloatingPointTypeName(string typeName) => typeName switch
+    {
+        "float" or "global::System.Single" or "double" or "global::System.Double" or "Half" or "global::System.Half" => true,
+        _ => false,
+    };
+
+    internal static string GetFloatBinaryMethodName(string typeName) => typeName switch
+    {
+        "Half" or "global::System.Half" => "Half",
+        "float" or "global::System.Single" => "Single",
+        "double" or "global::System.Double" => "Double",
+        _ => throw new System.InvalidOperationException($"Unsupported floating-point type: {typeName}"),
+    };
+
+    internal static string GetFloatUnsignedTypeName(string typeName) => typeName switch
+    {
+        "Half" or "global::System.Half" => "ushort",
+        "float" or "global::System.Single" => "uint",
+        "double" or "global::System.Double" => "ulong",
+        _ => throw new System.InvalidOperationException($"Unsupported floating-point type: {typeName}"),
+    };
+
+    internal static string GetFloatToBitsExpr(string typeName, string valueExpr) => typeName switch
+    {
+        "Half" or "global::System.Half" => $"global::System.BitConverter.HalfToUInt16Bits({valueExpr})",
+        "float" or "global::System.Single" => $"global::System.BitConverter.SingleToUInt32Bits({valueExpr})",
+        "double" or "global::System.Double" => $"global::System.BitConverter.DoubleToUInt64Bits({valueExpr})",
+        _ => throw new System.InvalidOperationException($"Unsupported floating-point type: {typeName}"),
+    };
+
+    internal static string GetBitsToFloatExpr(string typeName, string bitsExpr) => typeName switch
+    {
+        "Half" or "global::System.Half" => $"global::System.BitConverter.UInt16BitsToHalf({bitsExpr})",
+        "float" or "global::System.Single" => $"global::System.BitConverter.UInt32BitsToSingle({bitsExpr})",
+        "double" or "global::System.Double" => $"global::System.BitConverter.UInt64BitsToDouble({bitsExpr})",
+        _ => throw new System.InvalidOperationException($"Unsupported floating-point type: {typeName}"),
     };
 
     private static bool UsesRuntimeBitLength(BitFieldModel field)

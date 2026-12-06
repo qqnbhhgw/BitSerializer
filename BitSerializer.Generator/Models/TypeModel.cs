@@ -7,17 +7,21 @@ namespace BitSerializer.Generator.Models;
 internal class ContainingTypeInfo : IEquatable<ContainingTypeInfo>
 {
     public string Name { get; set; } = "";
+    public string TypeParameterList { get; set; } = "";
     public bool IsClass { get; set; }
     public bool IsRecord { get; set; }
 
     public bool Equals(ContainingTypeInfo? other)
     {
         if (other is null) return false;
-        return Name == other.Name && IsClass == other.IsClass && IsRecord == other.IsRecord;
+        return Name == other.Name
+            && TypeParameterList == other.TypeParameterList
+            && IsClass == other.IsClass
+            && IsRecord == other.IsRecord;
     }
 
     public override bool Equals(object? obj) => Equals(obj as ContainingTypeInfo);
-    public override int GetHashCode() => Name.GetHashCode();
+    public override int GetHashCode() => unchecked(Name.GetHashCode() * 397 ^ TypeParameterList.GetHashCode());
 }
 
 internal class CrcGroup : IEquatable<CrcGroup>
@@ -82,6 +86,7 @@ internal class TypeModel : IEquatable<TypeModel>
 {
     public string Namespace { get; set; } = "";
     public string TypeName { get; set; } = "";
+    public string TypeParameterList { get; set; } = "";
     public string FullyQualifiedName { get; set; } = "";
     public bool IsClass { get; set; }
     public bool IsRecord { get; set; }
@@ -91,14 +96,15 @@ internal class TypeModel : IEquatable<TypeModel>
     /// <summary>
     /// Containing types from outermost to innermost (for nested types).
     /// </summary>
-    /// <summary>
-    /// Containing types from outermost to innermost (for nested types).
-    /// </summary>
     public List<ContainingTypeInfo> ContainingTypes { get; set; } = new();
     /// <summary>
     /// True if this is an open generic type (has unresolved type parameters).
     /// </summary>
     public bool IsOpenGeneric { get; set; }
+    /// <summary>
+    /// True if this is an abstract type (cannot be instantiated or registered in BitSerializerRegistry).
+    /// </summary>
+    public bool IsAbstract { get; set; }
     /// <summary>
     /// True if the base type also has [BitSerialize] (needs 'new' keyword on methods).
     /// </summary>
@@ -139,6 +145,9 @@ internal class TypeModel : IEquatable<TypeModel>
     {
         if (other is null) return false;
         return FullyQualifiedName == other.FullyQualifiedName
+            && TypeParameterList == other.TypeParameterList
+            && IsOpenGeneric == other.IsOpenGeneric
+            && IsAbstract == other.IsAbstract
             && TotalBitLength == other.TotalBitLength
             && HasDynamicLength == other.HasDynamicLength
             && HasBitSerializableBaseType == other.HasBitSerializableBaseType
@@ -152,6 +161,8 @@ internal class TypeModel : IEquatable<TypeModel>
             && HasAfterDeserialize == other.HasAfterDeserialize
             && HasExplicitHook == other.HasExplicitHook
             && CanSkipClearOnSerialize == other.CanSkipClearOnSerialize
+            && ContainingTypes.Count == other.ContainingTypes.Count
+            && ContainingTypes.SequenceEqual(other.ContainingTypes)
             && Fields.Count == other.Fields.Count
             && Fields.SequenceEqual(other.Fields, BitFieldModelComparer.Instance)
             && CrcGroups.Count == other.CrcGroups.Count
@@ -166,6 +177,9 @@ internal class TypeModel : IEquatable<TypeModel>
         unchecked
         {
             var hash = FullyQualifiedName.GetHashCode();
+            hash = hash * 397 ^ TypeParameterList.GetHashCode();
+            hash = hash * 397 ^ IsOpenGeneric.GetHashCode();
+            hash = hash * 397 ^ IsAbstract.GetHashCode();
             hash = hash * 397 ^ TotalBitLength;
             hash = hash * 397 ^ HasDynamicLength.GetHashCode();
             hash = hash * 397 ^ HasBitSerializableBaseType.GetHashCode();
@@ -190,11 +204,15 @@ internal class BitFieldModelComparer : IEqualityComparer<BitFieldModel>
             && x.BitLength == y.BitLength
             && x.MemberTypeFullName == y.MemberTypeFullName
             && x.IsList == y.IsList
+            && x.IsBool == y.IsBool
+            && x.IsFloatingPoint == y.IsFloatingPoint
             && x.IsNestedType == y.IsNestedType
             && x.ListElementIsReferenceType == y.ListElementIsReferenceType
             && x.ListElementIsNumericOrEnum == y.ListElementIsNumericOrEnum
             && x.ListElementIsEnum == y.ListElementIsEnum
             && x.ListElementEnumUnderlyingTypeName == y.ListElementEnumUnderlyingTypeName
+            && x.ListElementIsBool == y.ListElementIsBool
+            && x.ListElementIsFloatingPoint == y.ListElementIsFloatingPoint
             && x.NestedCanSkipClear == y.NestedCanSkipClear
             && x.IsTypeParameter == y.IsTypeParameter
             && x.IsPolymorphic == y.IsPolymorphic
